@@ -83,9 +83,11 @@ its code uses (each group's count is a padded LEB patched after the body;
 a group needed after another makes that one full), which is why the rare
 ones are last.
 
-The prologue loads every slot the module's members read or write (a
-hand-back writes every written slot back, also those the executed part
-did not reach); the single epilogue stores the written ones. V registers
+The prologue loads the slots the module's members read or write. A
+single-block entry can omit an integer load when the initial arithmetic
+overwrites the register before any read or possible exit. A hand-back
+writes every written slot back, also those the executed part did not
+reach. The single epilogue stores the written slots. V registers
 go by whole register. NZCV is `i64.load32_u`/`i64.store32` at regs offset
 264 (FPCR, the high half, is never touched). `cm.get(e, slot)` pushes a
 slot's value (XZR: `i64.const 0`; a V half with SIMD:

@@ -272,8 +272,10 @@ names the member a region left from.
   bytes (an indirect target 18); inline checks per site would be 40% of
   module bytes in apk (riscv64 guest).
 - **Register file.** The prologue loads the union of the registers any
-  member uses (the ISA's `blockUse`), the single epilogue writes back the
-  union of those written. ISA state kept as emit-time knowledge (A64:
+  member uses (the ISA's `blockUse`), except when a single block
+  overwrites an integer register ahead of any read or possible exit.
+  The single epilogue writes back the union of those written. ISA state
+  kept as emit-time knowledge (A64:
   lazy NZCV) is made architectural before every branch that leaves
   straight-line code (`sync`).
 - **Invalidation.** A re-decoded member loses only its own home state

@@ -252,7 +252,7 @@ fn spill(e: *Emit, u: Use) void {
 /// Load every register local of the module again (after `generic`).
 fn reload(e: *Emit) void {
     const u = e.use.?.*;
-    prologue(e, u);
+    prologue(e, u, false);
 }
 
 // ---- the core's hooks (jitcore.zig, `Jit`) ----------------------------------------
@@ -365,8 +365,26 @@ fn store(e: *Emit, opc: u8, alignment: u8, slot: u8, l: u32) void {
     e.mem(opc, alignment, cm.off(slot));
 }
 
-pub fn prologue(e: *Emit, use: Use) void {
-    const live = use.read | use.write;
+/// Integer locals whose incoming values are overwritten before a read
+/// or any fault, hand-back or side exit can observe them.
+fn entryOverwrite(o: []const Op) u32 {
+    var read: u32 = 0;
+    var overwritten: u32 = 0;
+    for (o) |op| {
+        const u = switch (family(op.h)) {
+            .alu => alu.usage(op),
+            .bits => bits.usage(op),
+            else => break,
+        };
+        read |= u.read;
+        overwritten |= u.write & ~read;
+    }
+    return overwritten;
+}
+
+pub fn prologue(e: *Emit, use: Use, single_block_entry: bool) void {
+    const overwritten = if (single_block_entry) entryOverwrite(e.x.member) else 0;
+    const live = (use.read | use.write) & ~overwritten;
     for (0..32) |s| {
         if (live & (@as(u32, 1) << @intCast(s)) != 0) load(e, W.i64_load, 3, @intCast(s), cm.local(@intCast(s)));
     }
