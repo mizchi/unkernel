@@ -1,0 +1,155 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mizchi <miz404@gmail.com>
+Date: Fri, 4 Dec 2026 04:19:40 +0900
+Subject: [PATCH] mm: batch anonymous write faults on wasm
+
+Add an opt-in fault-around path for anonymous user writes on UP wasm.
+Keep the 4 KiB PTE and order-0 folio paths. The optional pages are
+allocated without reclaim outside the PTE lock, then installed after
+rechecking the mapping. Skip userfaultfd and locked mappings.
+
+kw.anon_fault_batch= accepts 1 (the default), 4, 8 or 16 pages.
+kw.anon_fault_adaptive=1 waits until the first two pages in the
+aligned range have been written. This avoids populating a whole
+range when a caller only touches its first page.
+---
+ mm/memory.c | 120 ++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 120 insertions(+)
+
+diff --git a/mm/memory.c b/mm/memory.c
+--- a/mm/memory.c
++++ b/mm/memory.c
+@@ -5419,6 +5419,122 @@ static void map_anon_folio_pte_pf(struct folio *folio, pte_t *pte,
+ 	count_mthp_stat(order, MTHP_STAT_ANON_FAULT_ALLOC);
+ }
+ 
++#if defined(CONFIG_WASM) && !defined(CONFIG_SMP) && !defined(CONFIG_NUMA) && \
++	!defined(CONFIG_TRANSPARENT_HUGEPAGE)
++#define KW_ANON_BATCH_MAX 16
++
++/* Speculation is opt-in. The default faults in one base page at a time. */
++static unsigned int kw_anon_batch_pages __ro_after_init = 1;
++static bool kw_anon_batch_adaptive __ro_after_init;
++
++static int __init kw_anon_batch_setup(char *str)
++{
++	unsigned int pages;
++
++	if (kstrtouint(str, 10, &pages) ||
++	    (pages != 1 && pages != 4 && pages != 8 && pages != KW_ANON_BATCH_MAX))
++		return 0;
++	kw_anon_batch_pages = pages;
++	return 1;
++}
++__setup("kw.anon_fault_batch=", kw_anon_batch_setup);
++
++static int __init kw_anon_batch_adaptive_setup(char *str)
++{
++	return !kstrtobool(str, &kw_anon_batch_adaptive);
++}
++__setup("kw.anon_fault_adaptive=", kw_anon_batch_adaptive_setup);
++
++static bool kw_anon_page_written(pte_t *ptep)
++{
++	pte_t entry = ptep_get(ptep);
++
++	return pte_present(entry) && pte_write(entry) && pte_dirty(entry);
++}
++
++/* Called with the PTE lock held after installing the faulting page. */
++static noinline void kw_anon_fault_around(struct vm_fault *vmf)
++{
++	struct vm_area_struct *vma = vmf->vma;
++	unsigned int pages = kw_anon_batch_pages;
++	bool adaptive = kw_anon_batch_adaptive;
++	unsigned long size = (unsigned long)pages * PAGE_SIZE;
++	unsigned long offset = vmf->address & (size - 1);
++	gfp_t gfp = (GFP_HIGHUSER_MOVABLE & ~__GFP_RECLAIM) |
++		    __GFP_ZERO | __GFP_NOWARN | __GFP_NOMEMALLOC;
++	struct page *spares[KW_ANON_BATCH_MAX - 1] = { };
++	unsigned int extra, allocated, ready = 0, installed = 0, i;
++	spinlock_t *ptl;
++	pte_t *pte, original;
++
++	if ((vmf->flags & (FAULT_FLAG_USER | FAULT_FLAG_WRITE)) !=
++			(FAULT_FLAG_USER | FAULT_FLAG_WRITE) ||
++	    (vma->vm_flags & (VM_SPECIAL | VM_EXEC | VM_LOCKED_MASK |
++			      VM_GROWSDOWN | VM_NOHUGEPAGE)) ||
++	    offset != (adaptive ? 2 * PAGE_SIZE : 0) ||
++	    offset > vmf->address - vma->vm_start ||
++	    size - offset > vma->vm_end - vmf->address ||
++	    userfaultfd_armed(vma))
++		return;
++
++	/* The aligned range fits in one page table and one VMA. */
++	pte = vmf->pte;
++	extra = pages - (offset >> PAGE_SHIFT) - 1;
++	if (!pte_range_none(pte + 1, extra))
++		return;
++	/*
++	 * In adaptive mode, the first two pages of each cluster still fault
++	 * independently. Only batch after both have been written.
++	 */
++	if (adaptive && (!kw_anon_page_written(pte - 2) ||
++			 !kw_anon_page_written(pte - 1)))
++		return;
++
++	/* Allocate and charge speculative pages outside the PTE lock. */
++	original = ptep_get(pte);
++	pte_unmap_unlock(pte, vmf->ptl);
++	vmf->pte = NULL;
++
++	allocated = alloc_pages_bulk(gfp, extra, spares);
++	/* The bulk allocator may give back only one page. */
++	while (allocated < extra) {
++		unsigned long addr = vmf->address + (allocated + 1) * PAGE_SIZE;
++		struct folio *folio = vma_alloc_folio(gfp, 0, vma, addr);
++
++		if (!folio)
++			break;
++		spares[allocated++] = &folio->page;
++	}
++	while (ready < allocated) {
++		if (mem_cgroup_charge(page_folio(spares[ready]), vma->vm_mm, gfp))
++			break;
++		ready++;
++	}
++	if (!ready)
++		goto release;
++
++	pte = pte_offset_map_lock(vma->vm_mm, vmf->pmd, vmf->address, &ptl);
++	if (!pte)
++		goto release;
++	if (!check_stable_address_space(vma->vm_mm) &&
++	    pte_same(ptep_get(pte), original)) {
++		while (installed < ready && pte_none(ptep_get(pte + installed + 1))) {
++			unsigned long addr = vmf->address + (installed + 1) * PAGE_SIZE;
++
++			map_anon_folio_pte_pf(page_folio(spares[installed]),
++					     pte + installed + 1, vma, addr, false);
++			installed++;
++		}
++	}
++	pte_unmap_unlock(pte, ptl);
++
++release:
++	for (i = installed; i < allocated; i++)
++		put_page(spares[i]);
++}
++#define KW_ANON_FAULT_BATCH
++#endif
++
+ /*
+  * We enter with either the VMA lock or the mmap_lock held (see
+  * FAULT_FLAG_VMA_LOCK), and pte unmapped and unlocked.
+@@ -5519,6 +5635,10 @@ static vm_fault_t do_anonymous_page(struct vm_fault *vmf)
+ 	}
+ 	map_anon_folio_pte_pf(folio, vmf->pte, vma, addr,
+ 			      vmf_orig_pte_uffd_wp(vmf));
++#ifdef KW_ANON_FAULT_BATCH
++	if (unlikely(kw_anon_batch_pages > 1))
++		kw_anon_fault_around(vmf);
++#endif
+ unlock:
+ 	if (vmf->pte)
+ 		pte_unmap_unlock(vmf->pte, vmf->ptl);
