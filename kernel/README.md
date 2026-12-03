@@ -39,6 +39,21 @@ images. `KSRC`, `KOUT`, `KOUT_SMP` and `KW_BUILD` build another tree or into
 another output root; the header of `build.sh` lists every variable.
 Downloads are pinned (`build.sh`, `tools/env.sh`, `guest/**/pins.sh`).
 
+## Extract the kernel for a custom initramfs
+
+To serve the kernel and your own initramfs separately, remove the bundle's
+`unkernel.*` sections from its uncompressed Wasm file:
+
+```sh
+node kernel/tools/bundle.mjs --kernel-only unkernel-up.wasm -o kernel.wasm
+node js/cli.ts --kernel kernel.wasm --initrd custom.cpio.gz --distro none
+```
+
+The output keeps the input kernel's code, memory type and function names.
+A combined bundle yields its UP kernel. Use `unkernel-smp.wasm` as input
+when the deployment needs the SMP kernel. The SDK accepts the output as
+`kernel` with a separate `initrd`.
+
 ## Run
 
 ```sh
