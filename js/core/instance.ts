@@ -28,7 +28,7 @@ import { prepareGl, startGl, type GlHost, type GlModuleSource, type GlOption } f
 import { prepareVk, startVk, type VkHost, type VkOption, type VkPlatform } from "./vk.ts";
 import { prepareVa, startVa, type VaHost, type VaOption } from "./va.ts";
 import { inlineGpuLink, VirglGpuBackend } from "./gl-gpu.ts";
-import { Kernel, bundledBoot, moduleIsMemory64, type ExitResult, type KernelStats, type MemoryStage, type NetDevice } from "./kernel.ts";
+import { Kernel, bundledCmdline, bundledInitrd, moduleIsMemory64, type ExitResult, type KernelStats, type MemoryStage, type NetDevice } from "./kernel.ts";
 import { BootError, loadBytes, loadKernelModule, type BytesSource, type DownloadProgress, type KernelSource } from "./load.ts";
 import { NetStack, type NetBackend, type NetStats, type NetTunnel } from "./net.ts";
 import type { TailscaleClient, TailscaleEvent } from "./tailscale/client.ts";
@@ -1238,8 +1238,7 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	if (!(kernelSource instanceof WebAssembly.Module)) progress({ stage: "compiled", ms: compileMs, memory64: moduleIsMemory64(module) });
 	if (signal?.aborted) throw new BootError("download", "aborted", { cause: signal.reason });
 
-	const bundled = bundledBoot(module);
-	const initrd = initrdBytes === undefined ? bundled.initrd ?? null : initrdBytes;
+	const initrd = initrdBytes === undefined ? bundledInitrd(module) ?? null : initrdBytes;
 	const log = opts.log ?? ((m: string) => console.error(m));
 	const devCtx = { module, log, onDiskError: (i: number, e: unknown) => { try { opts.onDiskError?.(i, e); } catch {} } };
 	if (opts.distro !== undefined && !initrd && opts.cmdline === undefined && !opts.restore)
@@ -1257,8 +1256,8 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	const owned = built.disks.filter((d) => !items.includes(d));
 	if (distro?.owned) owned.push(distro.disk);
 	const disks = distro ? [distro.disk, ...built.disks] : built.disks;
-	const cmdline = opts.cmdline ?? (initrdBytes === undefined && bundled.initrd && bundled.cmdline ? bundled.cmdline
-		: disks.length && !initrd ? "console=hvc0 root=/dev/wda rw" : "console=hvc0 rdinit=/init");
+	const cmdline = opts.cmdline ?? ((initrdBytes === undefined && initrd ? bundledCmdline(module) : undefined)
+		|| (disks.length && !initrd ? "console=hvc0 root=/dev/wda rw" : "console=hvc0 rdinit=/init"));
 
 	let tailscale: TailscaleClient | undefined;
 	let net: NetDevice | undefined;

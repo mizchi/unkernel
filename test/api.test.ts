@@ -3583,6 +3583,27 @@ test("SMP: the kernel's memory is allocated once, shared, at a boot and at a res
 	}
 });
 
+// A boot with an already compiled module should only copy the sections it uses.
+test("boot copies the bundled initramfs once and skips sections overridden by the caller",
+	{ skip: !(bundleInitrd.length && kernelHasVsock) && "requires the bundled base initramfs and vsock" }, async (t) => {
+		const kernel = smpTestKernel ?? kernelModule;
+		const original = WebAssembly.Module.customSections;
+		const reads: string[] = [];
+		t.mock.method(WebAssembly.Module, "customSections", (module: WebAssembly.Module, name: string) => {
+			if (module === kernel && name.startsWith("unkernel.")) reads.push(name);
+			return original(module, name);
+		});
+
+		const custom = await boot(t, { kernel, initrd: bundleInitrd, cmdline: "console=hvc0 rdinit=/init", log: () => {} });
+		assert.equal((await custom.exec("/bin/busybox", ["echo", "external-initrd"])).stdout.trim(), "external-initrd");
+		assert.deepEqual(reads.splice(0), []);
+		await custom.stop();
+
+		const bundled = await boot(t, { kernel, log: () => {} });
+		assert.equal((await bundled.exec("/bin/busybox", ["echo", "bundled-initrd"])).stdout.trim(), "bundled-initrd");
+		assert.deepEqual(reads, ["unkernel.initrd", "unkernel.cmdline"]);
+	});
+
 // Not with the others: it changes globalThis.crossOriginIsolated, which every worker-mode boot reads.
 test("worker mode: messages where SharedArrayBuffer cannot be used (a page that is not cross-origin isolated); shared: true then rejects", async (t) => {
 	const g = globalThis as { crossOriginIsolated?: boolean };
