@@ -326,6 +326,21 @@ function moduleIsSharedMemory(module: WebAssembly.Module): boolean {
 	return moduleFeature(module, "atomics") ?? false;
 }
 
+export function bundledInitrd(module: WebAssembly.Module): Uint8Array<ArrayBuffer> | undefined {
+	const bytes = WebAssembly.Module.customSections(module, "unkernel.initrd")[0];
+	return bytes && new Uint8Array(bytes);
+}
+
+export function bundledCmdline(module: WebAssembly.Module): string | undefined {
+	const bytes = WebAssembly.Module.customSections(module, "unkernel.cmdline")[0];
+	return bytes && textDecoder.decode(bytes);
+}
+
+export function bundledDataDisk(module: WebAssembly.Module): Uint8Array<ArrayBuffer> | undefined {
+	const bytes = WebAssembly.Module.customSections(module, "unkernel.datadisk")[0];
+	return bytes && new Uint8Array(bytes);
+}
+
 /**
  * The root file system, command line and data disk template bundled into
  * the module by kernel/tools/bundle.mjs (custom sections "unkernel.initrd",
@@ -333,15 +348,7 @@ function moduleIsSharedMemory(module: WebAssembly.Module): boolean {
  * is absent. datadisk is a gzipped kwsparse image (kwsparse.ts).
  */
 export function bundledBoot(module: WebAssembly.Module): { initrd?: Uint8Array; cmdline?: string; datadisk?: Uint8Array } {
-	const sec = (name: string) => WebAssembly.Module.customSections(module, name)[0];
-	const initrd = sec("unkernel.initrd");
-	const cmdline = sec("unkernel.cmdline");
-	const datadisk = sec("unkernel.datadisk");
-	return {
-		initrd: initrd ? new Uint8Array(initrd) : undefined,
-		cmdline: cmdline ? textDecoder.decode(cmdline) : undefined,
-		datadisk: datadisk ? new Uint8Array(datadisk) : undefined,
-	};
+	return { initrd: bundledInitrd(module), cmdline: bundledCmdline(module), datadisk: bundledDataDisk(module) };
 }
 
 type Resolver = (task: bigint) => void;
@@ -1354,9 +1361,8 @@ export class Kernel {
 			if (why) throw new Error(`snapshot: ${why}`);
 		}
 		const memoryMiB = restore ? restore.memory.byteLength / 1048576 : this.opts.memoryMiB ?? 2048;
-		const bundled = bundledBoot(module);
-		const initrd = restore ? null : this.opts.initrd === undefined ? bundled.initrd : this.opts.initrd;
-		const cmdline = this.opts.cmdline ?? bundled.cmdline ?? "";
+		const initrd = restore ? null : this.opts.initrd === undefined ? bundledInitrd(module) : this.opts.initrd;
+		const cmdline = this.opts.cmdline ?? bundledCmdline(module) ?? "";
 		const memImport = WebAssembly.Module.imports(module).find((i) => i.kind === "memory");
 		if (!memImport) throw new Error("vmlinux must import its memory");
 		const guessed = this.opts.memory64 === undefined && !restore;
