@@ -421,7 +421,8 @@ fn dpImm(inst: u32, pc: u64) Decoded {
             const imms: u32 = bits(inst, 15, 10);
             if (opc == 3 or sf != n) return generic(inst, pc, false);
             if (!sf and (immr >= 32 or imms >= 32)) return generic(inst, pc, false);
-            _ = c.decodeBitMasks(@intFromBool(n), @intCast(imms), @intCast(immr), false, if (sf) 64 else 32) orelse return generic(inst, pc, false);
+            // These guards also guarantee a valid DecodeBitMasks encoding:
+            // N = 1 gives a 64-bit element, and W forms have imms < 32.
             if (rd == 31) return nop();
             const ds: u32 = if (sf) 64 else 32;
             const s1: u8 = @intCast(63 - imms);
