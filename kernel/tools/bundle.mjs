@@ -6,6 +6,7 @@
 //   node kernel/tools/bundle.mjs <vmlinux|vmlinux32.wasm> <initrd.cpio[.gz]> -o <out.wasm>
 //        [--cmdline "console=hvc0 rdinit=/init"] [--datadisk kwdata.kwsparse.gz] [--no-gzip]
 //        [--smp <SMP vmlinux32.wasm> [--smp-patch <file.kwpatch>] [--smp-optional]]
+//   node kernel/tools/bundle.mjs --kernel-only <bundle.wasm> -o <kernel.wasm>
 //
 // The initramfs goes into a custom section "unkernel.initrd", the command
 // line into "unkernel.cmdline", and the data disk template (a gzipped
@@ -171,12 +172,17 @@ export function smpPairError(up, smp) {
 
 const sha256 = (u8) => createHash("sha256").update(u8).digest();
 
-export function bundle(wasm, initrd, { cmdline, datadisk, gzip = true, smp, smpPatch, smpOptional = false } = {}) {
-	const isGz = initrd[0] === 0x1f && initrd[1] === 0x8b;
-	if (gzip && !isGz) initrd = gzipSync(initrd, { level: 9 });
+function kernelParts(wasm) {
 	const parts = [wasm.subarray(0, 8)];
 	for (const s of sections(wasm))
 		if (!(s.id === 0 && s.name.startsWith("unkernel."))) parts.push(wasm.subarray(s.start, s.end));
+	return parts;
+}
+
+export function bundle(wasm, initrd, { cmdline, datadisk, gzip = true, smp, smpPatch, smpOptional = false } = {}) {
+	const isGz = initrd[0] === 0x1f && initrd[1] === 0x8b;
+	if (gzip && !isGz) initrd = gzipSync(initrd, { level: 9 });
+	const parts = kernelParts(wasm);
 	const kernelBytes = parts.reduce((n, b) => n + b.length, 0);
 	parts.push(...customSection(INITRD_SECTION, initrd));
 	if (cmdline) parts.push(...customSection(CMDLINE_SECTION, new TextEncoder().encode(cmdline)));
@@ -208,6 +214,11 @@ export function bundle(wasm, initrd, { cmdline, datadisk, gzip = true, smp, smpP
 	};
 }
 
+function writeAtomic(path, bytes) {
+	writeFileSync(path + ".tmp", bytes);
+	renameSync(path + ".tmp", path);
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
 	const args = process.argv.slice(2);
 	const take = (name) => {
@@ -222,31 +233,44 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 	const datadiskPath = take("--datadisk");
 	const smpPath = take("--smp");
 	const smpPatchPath = take("--smp-patch");
-	const flags = new Set(args.filter((a) => a === "--no-gzip" || a === "--smp-optional"));
+	const flags = new Set(args.filter((a) => a === "--no-gzip" || a === "--smp-optional" || a === "--kernel-only"));
 	const [kernelPath, initrdPath, extra] = args.filter((a) => !flags.has(a));
-	if (!kernelPath || !initrdPath || extra || !out || ((smpPatchPath || flags.has("--smp-optional")) && !smpPath)) {
+	const kernelOnly = flags.has("--kernel-only");
+	const smpOptional = flags.has("--smp-optional");
+	const invalidOptions = kernelOnly
+		? initrdPath || cmdline !== undefined || datadiskPath || smpPath || smpPatchPath || flags.size > 1
+		: !initrdPath || ((smpPatchPath || smpOptional) && !smpPath);
+	if (!kernelPath || !out || extra || invalidOptions) {
 		console.error("usage: bundle.mjs <vmlinux|vmlinux32.wasm> <initrd.cpio[.gz]> -o <out.wasm> [--cmdline STR] [--datadisk FILE] [--no-gzip] [--smp SMP.wasm [--smp-patch FILE] [--smp-optional]]");
+		console.error("       bundle.mjs --kernel-only <bundle.wasm> -o <kernel.wasm>");
 		process.exit(2);
 	}
 	const wasm = readFileSync(kernelPath);
+	if (kernelOnly) {
+		try {
+			const bytes = Buffer.concat(kernelParts(wasm));
+			writeAtomic(out, bytes);
+			console.log(`bundle: ${out} (${bytes.length} kernel bytes)`);
+		} catch (e) {
+			console.error(`bundle: ${e.message}`);
+			process.exit(1);
+		}
+		process.exit(0);
+	}
 	const datadisk = datadiskPath ? readFileSync(datadiskPath) : undefined;
 	const smp = smpPath ? readFileSync(smpPath) : undefined;
 	const smpPatch = smpPatchPath && existsSync(smpPatchPath) ? readFileSync(smpPatchPath) : undefined;
 	let r;
 	try {
-		r = bundle(wasm, readFileSync(initrdPath), { cmdline, datadisk, gzip: !flags.has("--no-gzip"), smp, smpPatch, smpOptional: flags.has("--smp-optional") });
+		r = bundle(wasm, readFileSync(initrdPath), { cmdline, datadisk, gzip: !flags.has("--no-gzip"), smp, smpPatch, smpOptional });
 	} catch (e) {
 		console.error(`bundle: ${e.message}`);
 		process.exit(1);
 	}
 	const { bytes, kernelBytes, initrdBytes, datadiskBytes, smpPatchBytes, smpPatchReused, smpSkipped } = r;
 	if (smpSkipped) console.error(`bundle: warning: no SMP patch: ${smpSkipped}`);
-	if (smpPatchPath && r.smpPatch && !smpPatchReused) {
-		writeFileSync(smpPatchPath + ".tmp", r.smpPatch);
-		renameSync(smpPatchPath + ".tmp", smpPatchPath);
-	}
-	writeFileSync(out + ".tmp", bytes);
-	renameSync(out + ".tmp", out);
+	if (smpPatchPath && r.smpPatch && !smpPatchReused) writeAtomic(smpPatchPath, r.smpPatch);
+	writeAtomic(out, bytes);
 	const mib = (n) => (n / 1048576).toFixed(1) + " MiB";
 	console.log(`bundle: ${out} (${mib(bytes.length)}: kernel ${mib(kernelBytes)} + initrd ${mib(initrdBytes)}` +
 		`${datadiskBytes ? ` + data disk template ${(datadiskBytes / 1024).toFixed(0)} KiB` : ""}` +

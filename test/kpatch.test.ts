@@ -10,6 +10,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { applyKernelPatch, kernelPatchInfo, smpKernelFromBundle } from "../js/core/kpatch.ts";
 import { applyRemap, walkBody } from "../js/core/kremap.ts";
 // @ts-expect-error: a build tool in plain JavaScript, without types
@@ -111,6 +115,29 @@ test("remapping adjusts the section and function length fields in both direction
 		assert.deepEqual(applyRemap(short, { ...maps, funcs: Int32Array.of(128) }), long);
 		assert.deepEqual(applyRemap(long, { ...maps, funcs: new Int32Array(129) }), short);
 	}
+});
+
+test("bundle.mjs --kernel-only: remove boot sections and keep the original module bytes", (t) => {
+	const dir = fs.mkdtempSync(path.join(tmpdir(), "unkernel-extract-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const header = Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0);
+	const first = custom("kernel", Uint8Array.of(7));
+	const last = custom("producers", Uint8Array.of(8));
+	const original = cat(header, first, last);
+	const bundled = cat(header, first, custom("unkernel.initrd", Uint8Array.of(1)),
+		custom("unkernel.cmdline", Uint8Array.of(2)), last, custom("unkernel.datadisk", Uint8Array.of(3)),
+		custom("unkernel.kernel.smp.kwpatch", Uint8Array.of(4)), custom("unkernel.future", Uint8Array.of(5)));
+	const input = path.join(dir, "bundle.wasm");
+	const output = path.join(dir, "kernel.wasm");
+	fs.writeFileSync(input, bundled);
+	const cli = fileURLToPath(new URL("../kernel/tools/bundle.mjs", import.meta.url));
+	const run = spawnSync(process.execPath, [cli, "--kernel-only", input, "-o", output], { encoding: "utf8" });
+	assert.equal(run.status, 0, run.stderr);
+	assert.deepEqual(fs.readFileSync(output), Buffer.from(original));
+	assert.ok(WebAssembly.validate(fs.readFileSync(output)));
+	const invalid = spawnSync(process.execPath, [cli, "--kernel-only", input, "--cmdline", "ignored", "-o", output], { encoding: "utf8" });
+	assert.equal(invalid.status, 2, invalid.stderr);
+	assert.deepEqual(fs.readFileSync(output), Buffer.from(original));
 });
 
 test("a bundle whose patch does not match its kernel: smpKernelFromBundle and loadKernelModule({ smp }) refuse it", async () => {
