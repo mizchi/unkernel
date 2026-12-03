@@ -1017,7 +1017,7 @@ fn addMember(rg: *Region, i: u32) void {
 ///   helperCount(e, use) u32     helper functions the module needs (type
 ///                               1, after f; the core adds an i32 global)
 ///   locals(e, region)           the local declarations after the params
-///   prologue(e, use), epilogue(e, use)
+///   prologue(e, use, single_block_entry), epilogue(e, use)
 ///                               load / write back the registers (the core
 ///                               then stores l_npc to x[32])
 ///   emitHelpers(e)              the helper function bodies
@@ -2045,9 +2045,8 @@ pub fn Jit(comptime I: type) type {
             // b's per-member state (a region's members set their own).
             I.beginMember(&e, all[0..u]);
             // A region's prologue and epilogue cover the union over its members:
-            // one member may enter another without returning. Every register the
-            // code writes is loaded as well: a hand-back writes all of them back,
-            // including those the executed part did not reach.
+            // one member may enter another without returning. A hand-back writes
+            // every assigned register back, including those it did not reach.
             var use = I.blockUse(all[0..u]);
             if (rg) |r| regionUse(cpu, r, &use);
             const nfn: u32 = 1 + I.helperCount(&e, use);
@@ -2099,7 +2098,7 @@ pub fn Jit(comptime I: type) type {
             e.close();
 
             e.use = &use;
-            I.prologue(&e, use);
+            I.prologue(&e, use, rg == null);
             e.open(W.block, W.void_t); // exit
             if (rg) |r| emitMembers(&e, cpu, r) else {
                 if (self_loop) e.open(W.loop, W.void_t);
@@ -2346,7 +2345,7 @@ pub fn Jit(comptime I: type) type {
                 e.op(W.i64_and);
                 e.set(l_jl);
                 e.use = &use;
-                I.prologue(&e, use);
+                I.prologue(&e, use, false);
                 e.open(W.block, W.void_t); // exit
                 emitMembersOf(&e, cpu, rg, list[0..k]);
                 e.close();
