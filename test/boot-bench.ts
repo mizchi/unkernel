@@ -6,8 +6,10 @@
 // compile (the browser compiles once per page load too).
 //
 //   node test/boot-bench.ts [--kernel FILE[,FILE...]] [--distro FILE|none[,...]]
-//        [--runs N] [--mem MiB] [--append "..."] [--no-jit] [--fresh] [--json] [--log]
+//        [--runs N] [--mem MiB] [--cpus N] [--append "..."] [--no-jit] [--fresh] [--json] [--log]
 //
+// --cpus N boots the bundle's SMP kernel on N CPUs (each a worker thread),
+// as the page's worker mode does by default.
 // --append adds to the bundle's command line ("console=hvc0 rdinit=/init").
 // Several kernels (or distros, paired with the kernels by position; one
 // for all) are variants, booted in turn within each run so that they share
@@ -29,7 +31,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createKernel } from "../js/node.ts";
+import { createKernel, loadKernelModule } from "../js/node.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const argv = process.argv.slice(2);
@@ -44,6 +46,7 @@ const distroOpts = opt("distro", path.join(root, "vendor/build/distro/alpine.ero
 const runs = Number(opt("runs", "5"));
 const memoryMiB = Number(opt("mem", "2048"));
 const append = opt("append", "");
+const cpus = Number(opt("cpus", "1"));
 const jit = !flag("no-jit");
 const log = flag("log");
 
@@ -62,7 +65,7 @@ for (let v = 0; v < n; v++) {
 
 async function boot(bytes: Uint8Array<ArrayBuffer>, distro: string | undefined): Promise<Run> {
 	const t0 = performance.now();
-	const module = await WebAssembly.compile(bytes);
+	const module = cpus > 1 ? await loadKernelModule(bytes, { smp: true }) : await WebAssembly.compile(bytes);
 	const compile = performance.now() - t0;
 	let start = 0;
 	const r: Run = { compile, firstOut: NaN, kinit: NaN, init: NaN, prompt: NaN, exit: NaN };
@@ -73,6 +76,7 @@ async function boot(bytes: Uint8Array<ArrayBuffer>, distro: string | undefined):
 		distro,
 		memoryMiB,
 		jit,
+		...(cpus > 1 ? { cpus } : {}),
 		...(append ? { cmdline: `console=hvc0 rdinit=/init ${append}` } : {}),
 		onProgress: (p) => { if (p.stage === "start") start = performance.now(); },
 	});
@@ -108,7 +112,7 @@ async function boot(bytes: Uint8Array<ArrayBuffer>, distro: string | undefined):
 
 // One boot in a new process (--fresh): this script with --runs 1 --json.
 function bootFresh(k: string, d: string): Run {
-	const args = [process.argv[1]!, "--kernel", k, "--distro", d, "--runs", "1", "--mem", String(memoryMiB), "--json"];
+	const args = [process.argv[1]!, "--kernel", k, "--distro", d, "--runs", "1", "--mem", String(memoryMiB), "--cpus", String(cpus), "--json"];
 	if (append) args.push("--append", append);
 	if (!jit) args.push("--no-jit");
 	const out = execFileSync(process.execPath, [...process.execArgv, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
