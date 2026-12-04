@@ -3,6 +3,8 @@
 
 const Words = @Vector(8, u16);
 const Sums = @Vector(8, u32);
+// The build links data from address 16 (--global-base), since a Zig pointer
+// may not be 0, and gives the module two pages to hold it.
 var scratch: [65536]u8 align(16) = undefined;
 
 export fn scratchOffset() usize {
