@@ -53,6 +53,9 @@ export function hasSimdZeroScan(): boolean {
 /** Whether the bytes in the given span are all zero. */
 export function isZeroBytes(bytes: Uint8Array, offset: number, length: number): boolean {
 	const end = offset + length;
+	// The word view below would otherwise read past the view, into its buffer.
+	if (!(Number.isInteger(offset) && Number.isInteger(length) && offset >= 0 && length >= 0 && end <= bytes.length))
+		throw new RangeError(`isZeroBytes: span ${offset}+${length} outside ${bytes.length} bytes`);
 	const start = bytes.byteOffset + offset;
 	if ((start & 3) !== 0 || (length & 3) !== 0) {
 		for (let i = offset; i < end; i++) if (bytes[i]) return false;

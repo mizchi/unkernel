@@ -17,6 +17,7 @@ import { CowDisk, HttpBase, SparseBase, ZeroBase, type BlockDevice, type DiskBas
 import { restoreSnapshotMemory, snapshotDiskMismatch } from "../js/core/snapshot.ts";
 import { decodeKwsparse, encodeKwsparse, isZeroBlock, readKwsparse } from "../js/core/kwsparse.ts";
 import { IRQ_SYNC, Kernel } from "../js/core/kernel.ts";
+import { isZeroBytes } from "../js/core/zero-scan.ts";
 import { FileBase, FileDisk, createImageFromKwsparse } from "../js/node/disk.ts";
 
 const B = 4096;
@@ -358,6 +359,13 @@ test("zero blocks: aligned and unaligned views only examine their own bytes", ()
 		}
 		assert.equal(isZeroBlock(b), true);
 	}
+});
+
+test("zero blocks: a span outside the view is refused", () => {
+	const b = new Uint8Array(new ArrayBuffer(8192), 0, 4096);
+	assert.equal(isZeroBytes(b, 0, 4096), true);
+	for (const [offset, length] of [[0, 4100], [4, 4096], [-4, 4096], [0, -4], [0.5, 64]])
+		assert.throws(() => isZeroBytes(b, offset!, length!), RangeError);
 });
 
 test("restoreSnapshotMemory copies nonzero chunks and clears stale destination bytes", () => {
