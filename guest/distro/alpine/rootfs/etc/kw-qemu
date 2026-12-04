@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-# The binfmt_misc interpreter (kw-binfmt.sh): $1 = the binary, $2 = its
+# The binfmt_misc interpreter (the kw layer's rc registers it): $1 = the binary, $2 = its
 # argv[0], then its arguments. Picks qemu-ARCH from e_machine (the masks
 # admit only those four values, so e_ident[EI_CLASS] needs no check here)
 # and execs the binary under it. The first time, as root with a network, it
