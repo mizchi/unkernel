@@ -8,7 +8,8 @@
 # binfmt_misc with WebAssembly modules (binary format version 1, which WASI
 # preview 1 programs are) run on the host's wasm engine through kwwasi,
 # which needs a host serving vsock port 1021 (the CLI's --wasi; prototype).
-# A distro registers its own formats after this (Alpine: qemu-user).
+# Where the image has /etc/kw-qemu (Alpine), it registers x86_64, riscv64,
+# i386 and arm ELF executables to it (qemu-user, installed on first use).
 # There is no udev, so this gives the console user's devices the groups
 # and modes udev's rules give them: the framebuffer, DRM's card nodes and
 # /dev/udmabuf to video, input devices to input, sound to audio (0660), /dev/fuse and

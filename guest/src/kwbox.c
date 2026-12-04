@@ -12,7 +12,7 @@
  *                         (kwcmd.c), hotplug (kwhotplug.c), vtest
  *                         (gl/bridge/vtest-bridge.c, the guest GL
  *                         forwarder: vtest clients to the host), rc,
- *                         welcome and label (kwboot.c: steps of boot),
+ *                         welcome, label and net (kwboot.c: steps of boot),
  *                         with argv[0] and the process name (comm) the
  *                         program's own (kwtty, ..., vtest-bridge), so ps,
  *                         top and pidof tell the tools apart and their
@@ -53,7 +53,7 @@
 
 typedef int tool_main(int argc, char **argv);
 tool_main kwtty_main, kw9p_main, kwvsock_main, kwshm_main, kwwasi_main, kwcmd_main, kwhotplug_main, vtest_bridge_main;
-tool_main kwrc_main, kwwelcome_main, kwlabel_main, kwinit_main;
+tool_main kwrc_main, kwwelcome_main, kwlabel_main, kwinit_main, kwnet_main;
 
 /* kwbox's name for each, and the program's own (argv[0], comm). */
 static const struct { const char *name, *prog; tool_main *main; } tools[] = {
@@ -63,7 +63,7 @@ static const struct { const char *name, *prog; tool_main *main; } tools[] = {
 	{ "hotplug", "kwhotplug", kwhotplug_main },
 	{ "vtest", "vtest-bridge", vtest_bridge_main },
 	{ "rc", "kwrc", kwrc_main }, { "welcome", "kwwelcome", kwwelcome_main },
-	{ "label", "kwlabel", kwlabel_main },
+	{ "label", "kwlabel", kwlabel_main }, { "net", "kwnet", kwnet_main },
 };
 
 static uint32_t le32(const unsigned char *p)
@@ -142,6 +142,6 @@ int main(int argc, char **argv)
 	}
 	if (argc >= 2 && !strcmp(argv[1], "growfs"))
 		return growfs_main(argc - 1, argv + 1);
-	fprintf(stderr, "usage: kwbox TOOL [ARG...], TOOL one of tty 9p vsock shm wasi cmd hotplug vtest rc welcome label growfs\n");
+	fprintf(stderr, "usage: kwbox TOOL [ARG...], TOOL one of tty 9p vsock shm wasi cmd hotplug vtest rc welcome label net growfs\n");
 	return 2;
 }

@@ -7,6 +7,9 @@
  * and boot ran about a hundred of them.
  *
  *   /init                  the base initramfs's init (kwinit_main below)
+ *   kwbox net [background | wait [-- PROG ARG...]]
+ *                          the network (/usr/lib/kw/net, a script that execs
+ *                          this, describes it)
  *   kwbox rc               the kw layer's rc: what every distro's init runs
  *                          first (/usr/lib/kw/rc, a script that execs this,
  *                          describes it)
@@ -33,7 +36,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <net/if.h>
+#include <sys/file.h>
+#include <sys/ioctl.h>
 #include <sys/mount.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/utsname.h>
@@ -170,6 +178,40 @@ static void cameras(void)
 	globfree(&g);
 }
 
+/*
+ * Foreign binaries, where the image has /etc/kw-qemu (Alpine's: qemu-user,
+ * installed on first use): x86_64, riscv64, i386 (i486-i686 too) and
+ * 32-bit arm (armv5-armv7, armhf) little-endian ELF executables, by
+ * binfmt_misc (aarch64 is native; the kernel has no AArch32). The
+ * magic/mask pairs are the ones from qemu's scripts/qemu-binfmt-conf.sh:
+ * 20 bytes, up to e_machine, matching ET_EXEC and ET_DYN. Flag P passes
+ * the original argv[0] to the interpreter.
+ */
+static void qemu_formats(void)
+{
+	static const char *const formats[][3] = {
+		{ "x86_64", "\\x7fELF\\x02\\x01\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x02\\x00\\x3e\\x00",
+		  "\\xff\\xff\\xff\\xff\\xff\\xfe\\xfe\\x00\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xfe\\xff\\xff\\xff" },
+		{ "riscv64", "\\x7fELF\\x02\\x01\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x02\\x00\\xf3\\x00",
+		  "\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\x00\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xfe\\xff\\xff\\xff" },
+		{ "i386", "\\x7fELF\\x01\\x01\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x02\\x00\\x03\\x00",
+		  "\\xff\\xff\\xff\\xff\\xff\\xfe\\xfe\\x00\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xfe\\xff\\xff\\xff" },
+		{ "arm", "\\x7fELF\\x01\\x01\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x02\\x00\\x28\\x00",
+		  "\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\x00\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xfe\\xff\\xff\\xff" },
+	};
+	char p[256], r[512];
+
+	if (access("/etc/kw-qemu", X_OK) < 0 || access("/proc/sys/fs/binfmt_misc/register", F_OK) < 0)
+		return;
+	for (size_t i = 0; i < sizeof(formats) / sizeof(formats[0]); i++) {
+		snprintf(p, sizeof(p), "/proc/sys/fs/binfmt_misc/%s", formats[i][0]);
+		if (access(p, F_OK) == 0)
+			continue;
+		snprintf(r, sizeof(r), ":%s:M::%s:%s:/etc/kw-qemu:P\n", formats[i][0], formats[i][1], formats[i][2]);
+		put("/proc/sys/fs/binfmt_misc/register", r);
+	}
+}
+
 int kwrc_main(int argc, char **argv)
 {
 	static const char *const video[] = { "/dev/fb[0-9]*", "/dev/dri/card*", "/dev/udmabuf", "/dev/video*", NULL };
@@ -208,6 +250,7 @@ int kwrc_main(int argc, char **argv)
 	    (mountpoint(d) || mount("binfmt_misc", d, "binfmt_misc", 0, NULL) == 0) &&
 	    access("/usr/lib/kw/kwwasi", X_OK) == 0 && access("/proc/sys/fs/binfmt_misc/wasi", F_OK) < 0)
 		put("/proc/sys/fs/binfmt_misc/register", ":wasi:M::\\x00asm\\x01\\x00\\x00\\x00::/usr/lib/kw/kwwasi:P\n");
+	qemu_formats();
 	dev("video", 0660, video);
 	dev("input", 0660, input);
 	dev("audio", 0660, audio);
@@ -893,4 +936,116 @@ int kwinit_main(int argc, char **argv)
 	execl("/sbin/init", "/sbin/init", (char *)NULL);
 	fprintf(stderr, "init: /sbin/init: %s\n", strerror(errno));
 	return 1;
+}
+
+/* ip link set @ifname up. */
+static int link_up(const char *ifname)
+{
+	struct ifreq ifr = { 0 };
+	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0), ok;
+
+	if (fd < 0)
+		return -1;
+	snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", ifname);
+	ok = ioctl(fd, SIOCGIFFLAGS, &ifr) == 0;
+	if (ok && !(ifr.ifr_flags & IFF_UP)) {
+		ifr.ifr_flags |= IFF_UP;
+		ok = ioctl(fd, SIOCSIFFLAGS, &ifr) == 0;
+	}
+	if (!ok)
+		fprintf(stderr, "ip: SIOCSIFFLAGS %s: %s\n", ifname, strerror(errno));
+	close(fd);
+	return ok ? 0 : -1;
+}
+
+/* udhcpc on eth0 (its output dropped), its lease applied by /usr/lib/kw/udhcpc: whether it got one. */
+static int dhcp(void)
+{
+	static char *const argv[] = { "/run/kw-lower/bin/udhcpc", "-i", "eth0", "-s", "/usr/lib/kw/udhcpc", "-q", "-n", "-t", "3", "-T", "1", NULL };
+	pid_t pid = fork();
+	int st, null;
+
+	if (pid < 0)
+		return 0;
+	if (!pid) {
+		if ((null = open("/dev/null", O_RDWR)) >= 0) {
+			dup2(null, 1);
+			dup2(null, 2);
+		}
+		execv(argv[0], argv);
+		_exit(127);
+	}
+	while (waitpid(pid, &st, 0) < 0)
+		if (errno != EINTR)
+			return 0;
+	return WIFEXITED(st) && WEXITSTATUS(st) == 0;
+}
+
+#define NET_LOCK "/run/kw-net.lock"
+#define NET_MSG "/run/kw-net.msg"
+#define NET_FAIL "kw-net: no DHCP lease on eth0\n"
+
+int kwnet_main(int argc, char **argv)
+{
+	int bg = argc >= 2 && !strcmp(argv[1], "background");
+	int fd, null;
+
+	if (argc >= 2 && !strcmp(argv[1], "wait")) {
+		char m[512];
+		int then = argc >= 4 && !strcmp(argv[2], "--");
+
+		if ((fd = open(NET_LOCK, O_RDONLY | O_CLOEXEC)) >= 0) {
+			while (flock(fd, LOCK_SH) < 0 && errno == EINTR)
+				;
+			close(fd);
+		}
+		slurp(NET_MSG, m, sizeof(m));
+		if (then) {
+			execv(argv[3], argv + 3);
+			fprintf(stderr, "%s: %s\n", argv[3], strerror(errno));
+			return 127;
+		}
+		if (!*m)
+			return 0;
+		fprintf(stderr, "%s\n", m);
+		return 1;
+	}
+	setenv("PATH", "/run/kw-lower/bin", 1);
+	link_up("lo");
+	if (access("/sys/class/net/eth0", F_OK) < 0)
+		return 0;
+	link_up("eth0");
+	if (!bg) {
+		if (!dhcp())
+			fputs(NET_FAIL, stdout);
+		return 0;
+	}
+	/*
+	 * The job holds the lock (taken before this returns) until it ends,
+	 * at a low priority: on one CPU it would otherwise share it with the
+	 * console's shell, which the boot waits for.
+	 */
+	if ((fd = open(NET_LOCK, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666)) < 0 || flock(fd, LOCK_EX) < 0) {
+		fprintf(stderr, "net: %s: %s\n", NET_LOCK, strerror(errno));
+		return 1;
+	}
+	switch (fork()) {
+	case -1:
+		return 1;
+	case 0:
+		null = open("/dev/null", O_RDWR);
+		for (int i = 0; null >= 0 && i < 3; i++)
+			dup2(null, i);
+		setpriority(PRIO_PROCESS, 0, 10);
+		if (!dhcp()) {
+			FILE *f = fopen(NET_MSG, "we");
+
+			if (f) {
+				fputs(NET_FAIL, f);
+				fclose(f);
+			}
+		}
+		_exit(0);
+	}
+	return 0;
 }
