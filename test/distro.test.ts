@@ -147,9 +147,11 @@ for (const name of ["alpine", "debian"]) {
 		test("an init in the data disk's upper layer that runs /usr/bin/kwtty (from before kwbox) gives safe mode with the image's own init", async (t) => {
 			const data = await dataDisk(`${name}-oldinit`);
 			const b1 = await bootData(t, data);
-			const init = name === "alpine" ? "/etc/inittab" : "/usr/local/sbin/kw-init";
-			const line = name === "alpine" ? "::once:/usr/bin/kwtty serve" : "/usr/bin/kwtty serve";
-			await asRoot(b1.vm, `echo '${line}' >> ${init} && sync`);
+			// Debian's kw-init is kwbox now (a link): an old one was a bash script.
+			const old = name === "alpine"
+				? "echo '::once:/usr/bin/kwtty serve' >> /etc/inittab"
+				: "rm /usr/local/sbin/kw-init && printf '#!/bin/bash\\n/usr/bin/kwtty serve\\n' > /usr/local/sbin/kw-init && chmod 755 /usr/local/sbin/kw-init";
+			await asRoot(b1.vm, `${old} && sync`);
 			await poweroff(b1.vm);
 			const b2 = await bootData(t, data);
 			assert.match(b2.out(), /kw-overlay: SAFE MODE: its init runs \/usr\/bin\/kwtty, from before kwbox/);
