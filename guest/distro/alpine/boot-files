@@ -8,7 +8,6 @@ bin/busybox
 etc/group
 etc/hostname
 etc/inittab
-etc/kw-binfmt.sh
 etc/passwd
 etc/profile
 etc/profile.d/20locale.sh
