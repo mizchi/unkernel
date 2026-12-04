@@ -1,3 +1,32 @@
+## Changes in the mizchi fork
+
+This list tracks changes on `mizchi/unkernel`'s `main` that are still pending
+upstream. Remove an entry once its change lands on
+[`pithings/unkernel`'s `main`](https://github.com/pithings/unkernel/tree/main).
+
+### Boot and kernel bundles
+
+- Reconstruct the SMP kernel with fewer copies and less address remapping. [Upstream PR #185](https://github.com/pithings/unkernel/pull/185)
+- Prepare the kernel and initramfs in parallel when booting in a worker. [Upstream PR #186](https://github.com/pithings/unkernel/pull/186)
+- Extract a bare Wasm kernel from a bundle for deployments that supply their own initramfs. [Extraction guide](kernel/README.md#extract-the-kernel-for-a-custom-initramfs)
+- Read bundled initramfs, command line, and disk template sections only when the SDK needs them.
+
+### WebAssembly SIMD in the SDK
+
+- Scan for zero-filled blocks in sparse disks and snapshots. [Upstream PR #187](https://github.com/pithings/unkernel/pull/187)
+- Convert XRGB8888 framebuffer pixels for display. [Upstream PR #188](https://github.com/pithings/unkernel/pull/188)
+- Sum packet checksums. [Upstream PR #189](https://github.com/pithings/unkernel/pull/189)
+- Convert PCM samples and detect silence in one pass. [Upstream PR #190](https://github.com/pithings/unkernel/pull/190)
+
+### Emulator and kernel
+
+- Keep same-page JIT regions when chaining blocks. [Upstream PR #193](https://github.com/pithings/unkernel/pull/193)
+- Skip redundant validation of AArch64 bitfield immediates.
+- Omit AArch64 JIT register loads when the register is overwritten before its first read.
+- Add opt-in batching for anonymous write faults in the single-CPU Wasm kernel.
+
+---
+
 <h1 align="center"><img alt="unkernel" src="assets/logo-wordmark.svg" width="400"></h1>
 
 **A real Linux kernel, compiled to WebAssembly. It boots to a shell in less than a second.**
