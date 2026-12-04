@@ -7,9 +7,10 @@
  * js/core/tty.ts.
  *
  *   kwtty serve [PORT]   serve the host (CID 2) on PORT (default 1022, so
- *                        only root can bind it); without a vsock device
- *                        (no kwvsock) it sleeps forever, so respawn does
- *                        not loop
+ *                        only root can bind it), once every CPU is online
+ *                        (an SMP kernel brings them up after boot);
+ *                        without a vsock device (no kwvsock) it sleeps
+ *                        forever, so respawn does not loop
  *   kwtty login          the console's login shell (init runs it on the
  *                        console, its controlling terminal): the user
  *                        kw.user=NAME on the kernel command line names, else
@@ -238,6 +239,37 @@ static void __attribute__((noreturn)) idle(void)
 {
 	for (;;)
 		pause();
+}
+
+/* The contents of a small sysfs file, or "" if it cannot be read. */
+static void read_line(const char *path, char *buf, size_t size)
+{
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	ssize_t n = fd < 0 ? -1 : read(fd, buf, size - 1);
+
+	if (fd >= 0)
+		close(fd);
+	buf[n > 0 ? n : 0] = 0;
+}
+
+/*
+ * An SMP kernel brings its other CPUs up once boot is done, when CPU 0
+ * first idles (arch/wasm smp.c): serve once they are online, so that a
+ * program the host starts right after boot sees every CPU (nproc). At
+ * most 10 s; the host retries its connection meanwhile.
+ */
+static void wait_cpus(void)
+{
+	int64_t end = now_ms() + 10000;
+	char present[64], online[64];
+
+	for (;;) {
+		read_line("/sys/devices/system/cpu/present", present, sizeof(present));
+		read_line("/sys/devices/system/cpu/online", online, sizeof(online));
+		if (!strcmp(present, online) || now_ms() > end)
+			return;
+		usleep(5000);
+	}
 }
 
 /* Before OPENED: blocking I/O on the non-blocking socket, with a deadline. */
@@ -1982,6 +2014,7 @@ int main(int argc, char **argv)
 	if (cid == VMADDR_CID_ANY)
 		idle();
 
+	wait_cpus();
 	sigaction(SIGCHLD, &sa, NULL);	/* sessions reap themselves */
 	signal(SIGPIPE, SIG_IGN);
 	l = socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0);

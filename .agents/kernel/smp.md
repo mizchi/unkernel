@@ -23,6 +23,23 @@ The host side: js.md, CPU threads.
   with a new instance, which enters the export `kw_secondary_entry(idle)`
   (entry.S), then `kw_secondary_start()` (smp.c). `__cpu_up()` waits up to
   30 s for it to come online.
+- **After boot.** By default `smp_init()` brings up CPU 0 only
+  (`kw_smp_init_cpus()` sets `setup_max_cpus` to 1 unless `maxcpus=` is
+  given), and the first time CPU 0 idles once init runs
+  (`SYSTEM_RUNNING`, `kw_smp_idle()` in `kw_idle()`) a work item brings up
+  the rest with `cpu_device_up()`, which needs no `HOTPLUG_CPU`. A CPU's
+  thread takes tens of milliseconds to start, and each CPU's kwemu has its
+  own decoded and compiled code, so boot's short programs ran colder
+  spread over several CPUs: Alpine's prompt on 4 CPUs came 0.53 s after
+  the kernel's start with the bring-up in `smp_init()`, 0.19 to 0.23 s
+  after (one CPU: 0.17 s; Node, cold, 2026-12-04). A console shell right
+  at the prompt may still see one CPU; `kwtty serve` listens only once
+  `/sys/devices/system/cpu/online` is `present`, so `exec()` sees every
+  CPU. kwparkd brings up what is left before a park cycle
+  (`kw_smp_bringup_sync()`): a CPU that came up after a snapshot would
+  find no state to resume. `kw.smp=boot` brings them up in `smp_init()`;
+  `kw.smp=NS` waits for an idle of at least NS ns (default 0: the
+  first).
 - **The data-segment flag.** With a shared memory every instance's start
   function initialises the passive data segments unless the word
   `__wasm_init_memory_flag` is 2. wasm-ld places it past `_end`, in memory

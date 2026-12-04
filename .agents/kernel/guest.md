@@ -171,7 +171,9 @@ with one floor: an image from before kwbox does not boot on a base with it
   `/run/kw-net.msg` instead of the console, it prints it and exits 1).
   `kwtty serve` starts after `net wait`, so programs the host starts find
   the network; a command typed at the console the moment the prompt shows
-  may not (`/usr/lib/kw/net wait` first).
+  may not (`/usr/lib/kw/net wait` first). It listens once every CPU is
+  online (an SMP kernel brings them up after boot; kernel/smp.md), so
+  they find every CPU too.
 - `/usr/lib/kw/shutdown`: with `/data` mounted, stop every process, then
   `/usr/lib/kw/data-stop` (data-disk.md); then sync. When
   `/run/kw-shutdown` names the action (Alpine's `poweroff`, `reboot` and
@@ -350,8 +352,9 @@ lz4, not ztailpacking with fragments) and the ext4 one (`mke2fs -d`, then
 debugfs from the stream). Each image has label `kwroot`,
 `/usr/lib/kw-distro` (its name) and `/usr/lib/kw-image`
 (`NAME-VERSION-<hash of the tree>`), and an init that calls into the kw
-layer: boot to a prompt 0.25 s (Alpine) and 0.32 s (Debian) from
-`createKernel()` (Node, 2026-11-19).
+layer: boot to a prompt 0.17 s (Alpine, one CPU, from the kernel's start
+in a fresh Node process, `test/boot-bench.ts --fresh`, 2026-12-04) and
+0.32 s (Debian, from `createKernel()`, Node, 2026-11-19).
 
 - **Alpine** (`distro/alpine/`): the minirootfs as Alpine builds it
   (stock busybox, zlib, openssl and apk-tools), busybox init with `etc/inittab` (the layer's rc,
