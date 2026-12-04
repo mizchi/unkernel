@@ -164,9 +164,9 @@ Co-developed-by: Joel Severin <joel.severin@icemanor.se>
 Signed-off-by: Pooya Parsa <pooya@pi0.io>
 ---
  arch/wasm/Kbuild                         |    1 +
- arch/wasm/Kconfig                        |  119 +++
+ arch/wasm/Kconfig                        |  120 +++
  arch/wasm/Kconfig.debug                  |    1 +
- arch/wasm/Makefile                       |   64 ++
+ arch/wasm/Makefile                       |   70 ++
  arch/wasm/include/asm/Kbuild             |   11 +
  arch/wasm/include/asm/asm.h              |   44 +
  arch/wasm/include/asm/atomic.h           |   77 ++
@@ -237,7 +237,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/kernel/cpu.c                   |  196 ++++
  arch/wasm/kernel/entry.S                 |  174 ++++
  arch/wasm/kernel/head.S                  |   45 +
- arch/wasm/kernel/irq.c                   |  307 ++++++
+ arch/wasm/kernel/irq.c                   |  332 +++++++
  arch/wasm/kernel/irqflags.c              |   10 +
  arch/wasm/kernel/kwemu_stub.c            |   51 +
  arch/wasm/kernel/park.c                  | 1158 ++++++++++++++++++++++
@@ -246,7 +246,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/kernel/ptrace.c                |  263 +++++
  arch/wasm/kernel/random.c                |   19 +
  arch/wasm/kernel/reboot.c                |   46 +
- arch/wasm/kernel/setup.c                 |   70 ++
+ arch/wasm/kernel/setup.c                 |   93 ++
  arch/wasm/kernel/signal.c                |  324 ++++++
  arch/wasm/kernel/smp.c                   |  204 ++++
  arch/wasm/kernel/sync.c                  |   35 +
@@ -269,7 +269,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  drivers/tty/hvc/Makefile                 |    1 +
  drivers/tty/hvc/hvc_wasm.c               |  174 ++++
  scripts/Makefile.clang                   |    1 +
- 106 files changed, 10441 insertions(+)
+ 106 files changed, 10496 insertions(+)
  create mode 100644 arch/wasm/Kbuild
  create mode 100644 arch/wasm/Kconfig
  create mode 100644 arch/wasm/Kconfig.debug
@@ -384,7 +384,7 @@ diff --git a/arch/wasm/Kconfig b/arch/wasm/Kconfig
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/Kconfig
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,120 @@
 +# SPDX-License-Identifier: GPL-2.0-only
 +
 +menu "Wasm-specific options"
@@ -428,6 +428,7 @@ new file mode 100644
 +	select ARCH_HAS_PTE_SPECIAL
 +	select HAVE_PAGE_SIZE_4KB
 +	select VMALLOC_FLAT
++	select LAZY_MEMMAP
 +	select HAVE_ARCH_MMAP_RND_BITS
 +	select LOCK_MM_AND_FIND_VMA
 +	select GENERIC_SMP_IDLE_THREAD if SMP
@@ -514,7 +515,7 @@ diff --git a/arch/wasm/Makefile b/arch/wasm/Makefile
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/Makefile
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,70 @@
 +# SPDX-License-Identifier: GPL-2.0-only
 +
 +KBUILD_DEFCONFIG := kw_defconfig
@@ -547,6 +548,12 @@ new file mode 100644
 +KCFLAGS += -matomics -mbulk-memory
 +KAFLAGS += -matomics -mbulk-memory
 +endif
++
++# The host creates the kernel's memory new for each boot (a restore copies
++# the snapshot in after the start function), so it is all zero: no
++# memory.fill of the bss (about 10 MB) at the start. Only the patched
++# wasm-ld has the option (kernel/patches/llvm).
++LDFLAGS_vmlinux += $(call ld-option,--zero-filled-memory)
 +
 +# The module exports only what the host reads (unkernel's js/core): the
 +# entry points and the function table, which kwemu's JIT fills, and the
@@ -5601,7 +5608,7 @@ diff --git a/arch/wasm/kernel/irq.c b/arch/wasm/kernel/irq.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/kernel/irq.c
-@@ -0,0 +1,307 @@
+@@ -0,0 +1,332 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * Interrupts. There is no asynchronous delivery: pending "interrupts" (the
@@ -5619,6 +5626,7 @@ new file mode 100644
 +#include <linux/hardirq.h>
 +#include <linux/interrupt.h>
 +#include <linux/sched.h>
++#include <linux/mm.h>
 +#include <linux/atomic.h>
 +#include <linux/export.h>
 +#include <asm/irq.h>
@@ -5772,6 +5780,14 @@ new file mode 100644
 +/* Calls of cond_resched() per poll: reading the clock is a host call. */
 +#define KW_RESCHED_POLL		128
 +
++/*
++ * MAX_ORDER blocks (4 MiB) of lazy memmap per idle entry: one, about 0.1 ms
++ * (0.5 ms before the engine has optimised it). The host's events (a disk
++ * read that completes in the browser, where reads are asynchronous) wait
++ * for it, since only the yield after it lets the host run.
++ */
++#define KW_MEMMAP_BLOCKS	1
++
 +static DEFINE_PER_CPU(unsigned int, kw_resched_calls);
 +
 +static bool kw_irq_due(void)
@@ -5819,6 +5835,22 @@ new file mode 100644
 +		kw_resched_take_irqs();
 +}
 +
++/*
++ * CPU 0 has nothing to run: sleep in the host until @timeout (ns, -1: none)
++ * or a host event. While memory is still to be initialised (LAZY_MEMMAP)
++ * it does a slice of that instead (KW_MEMMAP_BLOCKS) and lets the host's
++ * event loop run before the idle loop looks again, so the host's events
++ * wait no longer than that slice.
++ */
++static void kw_idle(long long timeout)
++{
++	if (lazy_memmap_idle(KW_MEMMAP_BLOCKS)) {
++		wasm_yield();
++		return;
++	}
++	wasm_idle(timeout);
++}
++
 +/* Called with interrupts disabled; the generic idle loop re-enables them. */
 +void arch_cpu_idle(void)
 +{
@@ -5853,7 +5885,7 @@ new file mode 100644
 +	kw_stack_drain();
 +	if (!kw_irq_pending() && timeout != 0) {
 +		if (smp_processor_id() == 0)
-+			wasm_idle(timeout);	/* the host's devices may wake it too */
++			kw_idle(timeout);	/* the host's devices may wake it too */
 +		else
 +			/* Until an IPI (kw_irq_raise()) or the timer; no JSPI needed. */
 +			__builtin_wasm_memory_atomic_wait32((int *)kw_this_irq_word(),
@@ -5861,7 +5893,7 @@ new file mode 100644
 +	}
 +#else
 +	if (!READ_ONCE(wasm_host_irqs) && timeout != 0)
-+		wasm_idle(timeout);
++		kw_idle(timeout);
 +#endif
 +
 +	state = irqentry_enter(&regs);
@@ -8314,7 +8346,7 @@ diff --git a/arch/wasm/kernel/setup.c b/arch/wasm/kernel/setup.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/kernel/setup.c
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,93 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +
 +#include <linux/init.h>
@@ -8334,6 +8366,23 @@ new file mode 100644
 +
 +unsigned long memory_end;
 +EXPORT_SYMBOL(memory_end);
++
++#ifdef CONFIG_LAZY_MEMMAP
++/*
++ * Memory whose struct pages boot initialises: the kernel image, the memory
++ * map of all of memory and kw_bootmem more (kw.bootmem=SIZE, default 96
++ * MiB). The rest is initialised after boot (mm/mm_init.c, LAZY_MEMMAP), so
++ * boot does not take longer with more memory (about 17 ms per GiB here).
++ */
++static unsigned long kw_bootmem __initdata = 96UL << 20;
++
++static int __init kw_bootmem_param(char *p)
++{
++	kw_bootmem = memparse(p, &p);
++	return 0;
++}
++early_param("kw.bootmem", kw_bootmem_param);
++#endif
 +
 +__visible unsigned long wasm_memory_size(void)
 +{
@@ -8357,6 +8406,12 @@ new file mode 100644
 +
 +	memblock_add(memory_start, memory_end - memory_start);
 +	memblock_reserve(memory_start, kernel_end - memory_start);
++#ifdef CONFIG_LAZY_MEMMAP
++	if (kw_bootmem)
++		lazy_memmap_reserve(kernel_end + kw_bootmem +
++				    PFN_UP(memory_end - memory_start) * sizeof(struct page),
++				    memory_end);
++#endif
 +#ifdef CONFIG_SMP
 +	/*
 +	 * With a shared memory the data segments are passive, and the start
