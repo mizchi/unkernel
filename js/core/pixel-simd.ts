@@ -6,8 +6,10 @@
 //   -O ReleaseFast -fno-entry -fstrip -rdynamic --stack 0 --global-base=16 \
 //   --max-memory=1114112 -femit-bin=/tmp/pixel-simd.wasm
 // (--global-base keeps `scratch` off address 0, which Zig takes for null.)
-// Embed the resulting bytes so the SDK can run directly from source.
-const pixelSimdWasm = new Uint8Array([
+// Embed the resulting bytes so the SDK can run directly from source;
+// test/display.test.ts rebuilds them where zig is on PATH and compares.
+/** @internal The helper module's bytes (exported for that test). */
+export const pixelSimdWasm = new Uint8Array([
 	0, 97, 115, 109, 1, 0, 0, 0, 1, 9, 2, 96, 1, 127, 0, 96, 0, 1, 127, 3,
 	3, 2, 0, 1, 4, 5, 1, 112, 1, 1, 1, 5, 4, 1, 1, 17, 17, 6, 9, 1,
 	127, 1, 65, 144, 128, 192, 0, 11, 7, 33, 3, 6, 109, 101, 109, 111, 114, 121, 2, 0,
