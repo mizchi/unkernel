@@ -7,6 +7,8 @@
  * and boot ran about a hundred of them.
  *
  *   /init                  the base initramfs's init (kwinit_main below)
+ *   /usr/local/sbin/kw-init  a distro image's PID 1 that runs sysv-rc's
+ *                          init scripts (Debian's; kwsysv_main, at the end)
  *   kwbox net [background | wait [-- PROG ARG...]]
  *                          the network (/usr/lib/kw/net, a script that execs
  *                          this, describes it)
@@ -32,6 +34,7 @@
 #include <ftw.h>
 #include <glob.h>
 #include <grp.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -693,7 +696,7 @@ static int root(const char *upper, const char *work)
 	return mnt("overlay", "/mnt", "overlay", 0, o, 0);
 }
 
-/* Whether a line of one of @files (up to a #) runs /usr/bin/kwtty. */
+/* Whether a line of one of @files (up to a #) runs /usr/bin/kwtty; a program counts as none. */
 static int kwtty_in(const char *const *files)
 {
 	char l[4096];
@@ -703,6 +706,12 @@ static int kwtty_in(const char *const *files)
 
 		if (!f)
 			continue;
+		/* kw-init as kwbox (a link to it: an ELF file) is current. */
+		if (fread(l, 1, 4, f) == 4 && !memcmp(l, "\177ELF", 4)) {
+			fclose(f);
+			continue;
+		}
+		rewind(f);
 		while (fgets(l, sizeof(l), f)) {
 			l[strcspn(l, "#")] = 0;
 			if (strstr(l, "/usr/bin/kwtty")) {
@@ -1021,6 +1030,7 @@ int kwnet_main(int argc, char **argv)
 	}
 	switch (fork()) {
 	case -1:
+		close(fd);
 		return 1;
 	case 0:
 		null = open("/dev/null", O_RDWR);
@@ -1037,5 +1047,287 @@ int kwnet_main(int argc, char **argv)
 		}
 		_exit(0);
 	}
+	/* The job's lock alone (kw-init calls this in PID 1, which goes on). */
+	close(fd);
 	return 0;
+}
+
+/*
+ * kw-init: PID 1 of a distro image that runs sysv-rc's init scripts
+ * (Debian's: /usr/local/sbin/kw-init, a link to kwbox, which /sbin/init
+ * links to). The kw layer's rc, binfmt_misc's x86 formats (box64),
+ * welcome and the network (in the background); runlevel 2 once the
+ * network is done, when /etc/rc2.d starts something; then a login shell on
+ * hvc0 (kwtty login) and kwtty serve, each respawned, until poweroff, halt
+ * or reboot (/usr/local/sbin) signal it (SIGUSR1, SIGUSR2): runlevel 0 or
+ * 6, every process stopped, the layer's shutdown, reboot(2) through the
+ * base's busybox. The image's build.sh describes the rest. In C rather
+ * than bash: bash's start as PID 1 is about 30 ms of boot under kwemu.
+ */
+#define BOX64_BINFMT "/usr/local/libexec/kw-binfmt"
+#define INIT_PATH "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin"
+
+static sigset_t init_sigs;
+
+static void init_signal(int sig)
+{
+	(void)sig;
+}
+
+/* Fork a child with no signal blocked; 0 in the child, as fork(). */
+static pid_t init_fork(void)
+{
+	pid_t pid = fork();
+
+	if (!pid) {
+		sigset_t none;
+
+		sigemptyset(&none);
+		sigprocmask(SIG_SETMASK, &none, NULL);
+	}
+	return pid;
+}
+
+static void init_wait(pid_t pid)
+{
+	while (pid > 0 && waitpid(pid, NULL, 0) < 0 && errno == EINTR)
+		;
+}
+
+/*
+ * sysv-rc's rc for a runlevel change from @prev to @level, only when that
+ * level's directory has a script to run (a boot without services starts
+ * no shell for it): at boot a start link (a disabled service has K links
+ * in rc2.d), after the network is done, at the end any. No /etc/init.d/rc
+ * (a disk where a package had apt replace sysv-rc): no services.
+ * /usr/sbin/runlevel reports the level from /run/kw-runlevel.
+ */
+static void init_rc(const char *prev, const char *level)
+{
+	char p[64], text[16];
+	glob_t g;
+	int none;
+	pid_t pid;
+
+	snprintf(text, sizeof(text), "%s %s\n", prev, level);
+	if ((none = open("/run/kw-runlevel", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644)) >= 0) {
+		if (write(none, text, strlen(text)) < 0)
+			;
+		close(none);
+	}
+	snprintf(p, sizeof(p), "/etc/rc%s.d/%s[0-9][0-9]*", level, strcmp(prev, "N") ? "[SK]" : "S");
+	none = glob(p, GLOB_NOSORT, NULL, &g);
+	if (!none)
+		globfree(&g);
+	if (none || access("/etc/init.d/rc", X_OK) < 0)
+		return;
+	if (!strcmp(prev, "N"))
+		kwnet_main(2, (char *[]){ "net", "wait", NULL });
+	fflush(NULL);
+	if (!(pid = init_fork())) {
+		setenv("RUNLEVEL", level, 1);
+		setenv("PREVLEVEL", prev, 1);
+		execl("/etc/init.d/rc", "/etc/init.d/rc", level, (char *)NULL);
+		fprintf(stderr, "/etc/init.d/rc: %s\n", strerror(errno));
+		_exit(127);
+	}
+	init_wait(pid);
+}
+
+/* The console's login shell, in a session of its own with hvc0 as its controlling terminal. */
+static pid_t init_console(void)
+{
+	pid_t pid = init_fork();
+	int fd;
+
+	if (pid)
+		return pid;
+	setsid();
+	if ((fd = open("/dev/hvc0", O_RDWR)) < 0) {
+		fprintf(stderr, "kw-init: /dev/hvc0: %s\n", strerror(errno));
+		_exit(1);
+	}
+	for (int i = 0; i < 3; i++)
+		dup2(fd, i);
+	if (fd > 2)
+		close(fd);
+	ioctl(0, TIOCSCTTY, 1);
+	execl("/usr/bin/kwbox", "/usr/bin/kwbox", "tty", "login", (char *)NULL);
+	fprintf(stderr, "kw-init: /usr/bin/kwbox: %s\n", strerror(errno));
+	_exit(127);
+}
+
+/* kwtty serve once the network is done (it sleeps when there is no vsock device). */
+static pid_t init_kwtty(void)
+{
+	pid_t pid = init_fork();
+	int null, err;
+
+	if (pid)
+		return pid;
+	if ((null = open("/dev/null", O_RDWR)) >= 0) {
+		dup2(null, 0);
+		err = dup(2);
+		dup2(null, 2);
+		kwnet_main(2, (char *[]){ "net", "wait", NULL });
+		if (err >= 0)
+			dup2(err, 2);
+	}
+	execl("/usr/bin/kwbox", "/usr/bin/kwbox", "tty", "serve", (char *)NULL);
+	fprintf(stderr, "kw-init: /usr/bin/kwbox: %s\n", strerror(errno));
+	_exit(127);
+}
+
+/*
+ * D-Bus's machine id, once per machine (the image has none, else every
+ * machine would share it; dbus-daemon's postinst makes it on a Debian
+ * system), a second after boot: made at once, it delays the prompt.
+ */
+static void init_machine_id(void)
+{
+	struct stat st;
+	char id[64], hex[40];
+	size_t n = 0;
+	FILE *f;
+
+	if (stat("/var/lib/dbus", &st) < 0 || !S_ISDIR(st.st_mode) ||
+	    (stat("/var/lib/dbus/machine-id", &st) == 0 && st.st_size) ||
+	    (stat("/etc/machine-id", &st) == 0 && st.st_size) || init_fork())
+		return;
+	sleep(1);
+	line("/proc/sys/kernel/random/uuid", id, sizeof(id));
+	for (char *c = id; *c && n < sizeof(hex) - 1; c++)
+		if (*c != '-')
+			hex[n++] = *c;
+	hex[n] = 0;
+	if (n && (f = fopen("/var/lib/dbus/machine-id", "we"))) {
+		fprintf(f, "%s\n", hex);
+		fclose(f);
+	}
+	_exit(0);
+}
+
+static double init_now(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec + t.tv_nsec / 1e9;
+}
+
+int kwsysv_main(int argc, char **argv)
+{
+	static const char *const formats[][3] = {
+		{ "x86_64", "\\x7fELF\\x02\\x01\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x02\\x00\\x3e\\x00",
+		  "\\xff\\xff\\xff\\xff\\xff\\xfe\\xfe\\x00\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xfe\\xff\\xff\\xff" },
+		{ "i386", "\\x7fELF\\x01\\x01\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x02\\x00\\x03\\x00",
+		  "\\xff\\xff\\xff\\xff\\xff\\xfe\\xfe\\x00\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xff\\xfe\\xff\\xff\\xff" },
+	};
+	/* The two children it respawns: pid (0: due at @due), when it started. */
+	struct { pid_t pid; double start, due; pid_t (*spawn)(void); } kids[] = {
+		{ 0, 0, 0, init_console }, { 0, 0, 0, init_kwtty },
+	};
+	const char *action = NULL;
+	char p[256], r[512];
+	int fd;
+
+	(void)argc;
+	(void)argv;
+	if (getpid() != 1) {
+		fprintf(stderr, "kw-init: not PID 1\n");
+		return 1;
+	}
+	/* Signals wait in sigtimedwait() below; the children get none blocked. */
+	sigemptyset(&init_sigs);
+	sigaddset(&init_sigs, SIGCHLD);
+	sigaddset(&init_sigs, SIGUSR1);
+	sigaddset(&init_sigs, SIGUSR2);
+	sigprocmask(SIG_BLOCK, &init_sigs, NULL);
+	/* Handlers, not SIG_DFL, which the kernel drops for PID 1 once unblocked. */
+	signal(SIGCHLD, init_signal);
+	signal(SIGUSR1, init_signal);
+	signal(SIGUSR2, init_signal);
+	setenv("PATH", INIT_PATH, 1);
+	kwrc_main(1, (char *[]){ "rc", NULL });
+	/*
+	 * x86 binaries: x86_64 and i386 (i486-i686 too) ELF executables to
+	 * box64, as qemu_formats() (the same magic and mask), without flag P.
+	 */
+	for (size_t i = 0; access("/proc/sys/fs/binfmt_misc/register", F_OK) == 0 && i < sizeof(formats) / sizeof(formats[0]); i++) {
+		snprintf(p, sizeof(p), "/proc/sys/fs/binfmt_misc/%s", formats[i][0]);
+		if (access(p, F_OK) == 0)
+			continue;
+		snprintf(r, sizeof(r), ":%s:M::%s:%s:" BOX64_BINFMT ":\n", formats[i][0], formats[i][1], formats[i][2]);
+		put("/proc/sys/fs/binfmt_misc/register", r);
+	}
+	kwwelcome_main(1, (char *[]){ "welcome", NULL });
+	fflush(NULL);
+	kwnet_main(2, (char *[]){ "net", "background", NULL });
+	setenv("PATH", INIT_PATH, 1);
+	init_rc("N", "2");
+
+	if ((fd = open("/run/kw-init", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644)) >= 0)
+		close(fd);
+	setenv("HOME", "/root", 1);
+	if (chdir("/root") < 0)
+		fprintf(stderr, "kw-init: /root: %s\n", strerror(errno));
+	for (size_t i = 0; i < 2; i++) {
+		kids[i].start = init_now();
+		kids[i].pid = kids[i].spawn();
+	}
+	init_machine_id();
+	while (!action) {
+		struct timespec t = { 3600, 0 };
+		double now = init_now(), next = 0;
+		siginfo_t si;
+		pid_t pid;
+		int sig;
+
+		/* Respawn a child that is due; one that died at once waits a second. */
+		for (size_t i = 0; i < 2; i++) {
+			if (kids[i].pid > 0)
+				continue;
+			if (kids[i].due <= now) {
+				kids[i].start = now;
+				kids[i].pid = kids[i].spawn();
+				if (kids[i].pid < 0)
+					kids[i].due = now + 1;
+			}
+			if (kids[i].pid <= 0 && (!next || kids[i].due < next))
+				next = kids[i].due;
+		}
+		if (next) {
+			t.tv_sec = (time_t)(next - now);
+			t.tv_nsec = (long)((next - now - t.tv_sec) * 1e9);
+		}
+		sig = sigtimedwait(&init_sigs, &si, &t);
+		if (sig == SIGUSR1)
+			action = "poweroff";
+		else if (sig == SIGUSR2)
+			action = "reboot";
+		/* Reap every child: ours, and the orphans that end up here. */
+		while ((pid = waitpid(-1, NULL, WNOHANG)) > 0) {
+			now = init_now();
+			for (size_t i = 0; i < 2; i++) {
+				if (pid != kids[i].pid)
+					continue;
+				kids[i].pid = 0;
+				kids[i].due = now - kids[i].start >= 1 ? now : now + 1;
+			}
+		}
+	}
+
+	init_rc("2", strcmp(action, "reboot") ? "0" : "6");
+	kill(-1, SIGTERM);
+	nanosleep(&(struct timespec){ 0, 200000000 }, NULL);
+	kill(-1, SIGKILL);
+	for (size_t i = 0; i < 2; i++)
+		init_wait(kids[i].pid);
+	while (waitpid(-1, NULL, WNOHANG) > 0)
+		;
+	fflush(NULL);
+	run((char *const[]){ "/usr/lib/kw/shutdown", NULL });
+	execl("/run/kw-lower/bin/busybox", "busybox", action, "-f", (char *)NULL);
+	fprintf(stderr, "kw-init: /run/kw-lower/bin/busybox: %s\n", strerror(errno));
+	return 1;
 }

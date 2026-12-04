@@ -372,7 +372,8 @@ in a fresh Node process, `test/boot-bench.ts --fresh`, 2026-12-04) and
   a program needs comes from apk on first use (the shim's libgcc, above).
 - **Debian** (`distro/debian/`): debian:trixie-slim (pinned in
   `pins.sh`), Debian's own builds in full. `/sbin/init` ->
-  `/usr/local/sbin/kw-init`, a bash PID 1: the layer's rc, welcome and
+  `/usr/local/sbin/kw-init`, a link to kwbox (`kwboot.c`, `kwsysv_main`;
+  bash's start as PID 1 cost about 30 ms): the layer's rc, welcome and
   net, the console's login shell on hvc0 (`kwtty login`) and `kwtty
   serve` (respawned); `poweroff`/`halt`/`reboot` in `/usr/local/sbin`
   signal it (through `sudo -n` for the user), and it stops
@@ -615,7 +616,13 @@ host command of that name (kwcmd, below), so a host command may be named
 like a tool, but not `kwbox` or `kwcmd`. binfmt_misc cannot pass a TOOL,
 so `/usr/lib/kw/kwwasi` links to it and kwbox runs kwwasi for that exact
 argv[0], the path the layer's rc registers. The base's `/init` is a link
-to it too, and kwbox runs its init (`kwboot.c`) for argv[0] `/init`. The old paths
+to it too, and kwbox runs its init (`kwboot.c`) for argv[0] `/init`, and
+Debian's PID 1 (`kwsysv_main`) for `/usr/local/sbin/kw-init`, `/sbin/init`
+or `/usr/sbin/init` (the image's kw-init links to it): a Debian image
+with that link does not boot on a base from before it (PID 1 exits as an
+unknown host command, a kernel panic), which distros.json's pairing of
+images and base rules out. The check below skips an init that is an ELF
+file (the kwbox binary holds the string `/usr/bin/kwtty`). The old paths
 (`/usr/bin/kwtty`, `kw9p`, ...) are gone: an image from before kwbox,
 whose init runs `/usr/bin/kwtty login|serve`, gets no console shell and no
 `kwtty serve` on this base, and neither does an image whose inittab or

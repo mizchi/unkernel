@@ -5,13 +5,14 @@
 # (guest/lib/image.sh), the read-only root that the base initramfs mounts
 # under the root overlay: the debian:trixie-slim arm64 root file system,
 # Debian's own builds, with apt and debconf set up for a slow CPU and
-# nobody at the prompt, and a bash PID 1. The kw guest tools and the
+# nobody at the prompt, and kwbox's PID 1. The kw guest tools and the
 # runtime its init calls (/usr/lib/kw/: mounts, network by DHCP, welcome,
 # shutdown) come from the base's kw layer. No pre-overlay hook. The files
 # unkernel adds are in rootfs/, at their installed paths
 # (guest/lib/stage.sh: install_tree).
 #
-#   /sbin/init                -> /usr/local/sbin/kw-init (bash; Debian's
+#   /sbin/init                -> /usr/local/sbin/kw-init -> /usr/bin/kwbox
+#                             (guest/src/kwboot.c, kwsysv_main; Debian's
 #                             /sbin is a link to /usr/sbin): the kw layer's
 #                             rc, welcome and net, a login shell on hvc0 and
 #                             kwtty serve (respawned); poweroff, halt and
@@ -234,7 +235,7 @@ chmod 755 "$stage/usr/lib/kw/xwayland-satellite"
 # dependencies, no recommends). Adding one is adding its name here.
 # libatomic1: the official Node.js build links it (the kw layer's node shim).
 # sysv-rc (with insserv and startpar): the service runner kw-init drives
-# (below, and rootfs/usr/local/sbin/kw-init).
+# (below, and guest/src/kwboot.c).
 # dbus-daemon: session buses for desktop apps (dbus-run-session); nothing
 # starts at boot (the system bus is the package dbus).
 # libxcb-cursor0, libfontconfig1: xwayland-satellite's libraries (with

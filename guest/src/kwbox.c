@@ -19,6 +19,9 @@
  *                         messages keep their names
  *   /init                 the base initramfs's /init (kwboot.c), a link to
  *                         kwbox: the kernel runs it with that argv[0]
+ *   /usr/local/sbin/kw-init  a distro image's PID 1 that runs sysv-rc
+ *                         (kwboot.c: Debian's), a link to kwbox; as
+ *                         /sbin/init or /usr/sbin/init too, which link to it
  *   /usr/lib/kw/kwwasi    kwwasi: binfmt_misc's interpreter for WASI
  *                         programs (/usr/lib/kw/rc registers this path,
  *                         and the kernel passes it as argv[0]; it cannot
@@ -53,7 +56,7 @@
 
 typedef int tool_main(int argc, char **argv);
 tool_main kwtty_main, kw9p_main, kwvsock_main, kwshm_main, kwwasi_main, kwcmd_main, kwhotplug_main, vtest_bridge_main;
-tool_main kwrc_main, kwwelcome_main, kwlabel_main, kwinit_main, kwnet_main;
+tool_main kwrc_main, kwwelcome_main, kwlabel_main, kwinit_main, kwnet_main, kwsysv_main;
 
 /* kwbox's name for each, and the program's own (argv[0], comm). */
 static const struct { const char *name, *prog; tool_main *main; } tools[] = {
@@ -130,6 +133,8 @@ int main(int argc, char **argv)
 		return kwwasi_main(argc, argv);
 	if (argc && !strcmp(argv[0], "/init"))
 		return kwinit_main(argc, argv);
+	if (argc && (!strcmp(argv[0], "/usr/local/sbin/kw-init") || !strcmp(argv[0], "/sbin/init") || !strcmp(argv[0], "/usr/sbin/init")))
+		return kwsysv_main(argc, argv);
 	if (strcmp(base, "kwbox"))
 		return kwcmd_main(argc, argv);
 	for (size_t i = 0; argc >= 2 && i < sizeof(tools) / sizeof(tools[0]); i++) {
