@@ -7,6 +7,7 @@
 //   -O ReleaseFast -fno-entry -fstrip -rdynamic --stack 0 --global-base=16 \
 //   --initial-memory=131072 --max-memory=131072 -femit-bin=/tmp/net-checksum.wasm
 // Embed the resulting bytes so the SDK can run directly from source.
+// test/net.test.ts runs this command when Zig 0.16 is on PATH and compares.
 const wasm = new Uint8Array([
 	0, 97, 115, 109, 1, 0, 0, 0, 1, 10, 2, 96, 1, 127, 1, 127, 96, 0, 1, 127,
 	3, 3, 2, 0, 1, 4, 5, 1, 112, 1, 1, 1, 5, 4, 1, 1, 2, 2, 6, 8,

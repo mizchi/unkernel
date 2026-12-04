@@ -9,6 +9,11 @@ import assert from "node:assert/strict";
 import { createServer, type AddressInfo } from "node:net";
 import { createServer as createHttpServer } from "node:http";
 import dgram from "node:dgram";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { NetStack, UDP_IDLE_MS, ip4, ip4str, type NetBackend, type NetConnectionEvents, type NetDatagramEvents, type NetTunnel } from "../js/core/net.ts";
 import { fold, hasSimdChecksum, sum16 } from "../js/core/net-checksum.ts";
 import { RemoteTunnel } from "../js/core/net-tunnel.ts";
@@ -23,6 +28,25 @@ test("Internet checksum covers short and full-size packets at an odd offset", ()
 	const bytes = Uint8Array.from({ length: 65537 }, (_, i) => (i * 73 + (i >>> 8)) & 255);
 	for (const len of [20, 512, 513, 1500, 65535, 65536]) {
 		assert.equal(fold(sum16(bytes, 1, len, 271)), csum(bytes, 1, len, 271), `length ${len}`);
+	}
+});
+
+test("the embedded checksum module is what its build command in net-checksum.ts makes of net-checksum.zig", (t) => {
+	const version = spawnSync("zig", ["version"], { encoding: "utf8" });
+	if (version.status !== 0 || !version.stdout.startsWith("0.16.")) return t.skip("needs Zig 0.16 on PATH");
+	const root = fileURLToPath(new URL("..", import.meta.url));
+	const source = readFileSync(join(root, "js/core/net-checksum.ts"), "utf8");
+	const command = source.match(/^\/\/ (zig build-exe (?:.*\\\n\/\/ )*.*)$/m)![1]!.replace(/\\\n\/\/ /g, " ").trim().split(/\s+/);
+	const embedded = Uint8Array.from(source.match(/new Uint8Array\(\[([^\]]*)\]\)/)![1]!.split(",").filter((s) => s.trim()).map(Number));
+	const dir = mkdtempSync(join(tmpdir(), "net-checksum-"));
+	try {
+		const out = join(dir, "net-checksum.wasm");
+		const args = command.slice(1).map((a) => (a.startsWith("-femit-bin=") ? `-femit-bin=${out}` : a));
+		const r = spawnSync("zig", args, { cwd: root, encoding: "utf8" });
+		assert.equal(r.status, 0, r.stderr);
+		assert.deepEqual(new Uint8Array(readFileSync(out)), embedded);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
 	}
 });
 
