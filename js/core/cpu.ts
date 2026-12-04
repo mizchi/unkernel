@@ -59,8 +59,14 @@ export interface CpuBlocker {
 export interface CpuInit {
 	/** The CPU number (1..). */
 	cpu: number;
-	/** The idle task (kw_secondary_entry's argument). */
+	/** The idle task (kw_secondary_entry's argument), unless `go` brings it. */
 	idle: bigint;
+	/**
+	 * A thread started before the kernel asks for it (Kernel.startCpu()):
+	 * it instantiates the module, then waits until [0] is 1 (wasm_cpu_start)
+	 * and takes the idle task from the BigInt64 at [1] (bytes 8..15).
+	 */
+	go?: Int32Array;
 	/**
 	 * The kernel is a restored snapshot: enter kw_secondary_resume, which
 	 * runs the CPU's saved idle task on, instead of kw_secondary_entry
@@ -365,6 +371,18 @@ export async function runCpu(init: CpuInit, port: CpuPort): Promise<void> {
 	jit.attach(ex);
 	retFromFork = WebAssembly.promising(ex.ret_from_fork as (...args: unknown[]) => unknown) as typeof retFromFork;
 	const entry = WebAssembly.promising(ex[entryName] as (idle: bigint) => unknown);
+	let idle = init.idle;
+	if (init.go) {
+		const go = init.go;
+		// A pending Atomics.waitAsync does not keep Node's worker alive: a timer does, meanwhile.
+		const alive = setInterval(() => {}, 1 << 30);
+		while (Atomics.load(go, 0) === 0) {
+			const w = Atomics.waitAsync(go, 0, 0);
+			if (w.async) await w.value;
+		}
+		clearInterval(alive);
+		idle = new BigInt64Array(go.buffer)[1]!;
+	}
 	port.post({ t: "running" });
-	entry(init.idle).then(() => trap(new Error(`${entryName} returned`)), trap);
+	entry(idle).then(() => trap(new Error(`${entryName} returned`)), trap);
 }

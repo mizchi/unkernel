@@ -774,7 +774,13 @@ parts that are easy to get wrong.
   performance.now() - epochMs`, is CPU 0's (one clock across Node's
   threads: a worker's value never ran ahead of the main thread's,
   2026-11-16). In worker mode the kernel worker starts the CPU threads
-  itself (`ServeKernelOptions.spawnCpu`). Exit terminates them.
+  itself (`ServeKernelOptions.spawnCpu`). The first `wasm_cpu_start`
+  also starts the threads of the CPUs after it, which instantiate the
+  module and wait on their `CpuInit.go` (a SharedArrayBuffer: the flag,
+  then the idle task) for their turn: the kernel brings its CPUs up one
+  after another, and a thread takes tens of milliseconds to start (about
+  75 ms for a Node worker from source, 2026-12-04). Exit terminates them,
+  waiting ones too.
 - Defaults: the SDK and the CLI boot one CPU on the calling thread (the
   kwtest and abitest runs of testing.md expect the UP kernel), except a
   restore, which takes the snapshot's CPU count. For a host that serves other work, `worker:

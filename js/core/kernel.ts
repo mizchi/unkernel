@@ -456,6 +456,11 @@ export class Kernel {
 	secondaries: CpuEndpoint[] = [];
 	/** Their JIT hosts' counters (CpuInit.jitMirror), in the order they started. */
 	jitMirrors: Float64Array[] = [];
+	/**
+	 * The other CPUs' threads before the kernel starts them (startCpu()):
+	 * instantiated, each waiting on its CpuInit.go.
+	 */
+	standby = new Map<number, { ep: CpuEndpoint; jitMirror: Float64Array; go: Int32Array }>();
 	/** With more than one CPU: the console ring every CPU writes (console-ring.ts). */
 	conRing: ConsoleRing | null = null;
 	/** What a full ring makes a CPU do: "wait" when another thread reads it, else this host reads it. */
@@ -557,6 +562,8 @@ export class Kernel {
 			this.vsock.close();
 			this.shm.close();
 			for (const c of this.secondaries) c.terminate();
+			for (const c of this.standby.values()) c.ep.terminate();
+			this.standby.clear();
 		});
 		this.exports = undefined;
 		this.irqAddr = undefined;
@@ -646,16 +653,47 @@ export class Kernel {
 		if (this.clockEpoch) this.clockEpoch[0] = performance.timeOrigin - this.wasi.monoOffset;
 	}
 
-	/** wasm_cpu_start(cpu, idle): start a secondary CPU's thread. */
+	/**
+	 * wasm_cpu_start(cpu, idle): start a secondary CPU's thread, or let its
+	 * waiting one run. A thread takes tens of milliseconds to start (a
+	 * worker's isolate and its script), and the kernel brings its CPUs up
+	 * one after another, each waiting for the last: the first one asked
+	 * for starts the threads of the CPUs after it too, which instantiate
+	 * the module and wait on their CpuInit.go for their turn. One that
+	 * cannot start then is started at its turn.
+	 */
 	startCpu(cpu: number, idle: bigint): number {
-		const spawn = this.opts.spawnCpu;
-		if (!spawn || cpu < 1 || cpu >= this.cpus || this.result) return -ENOSYS;
+		if (!this.opts.spawnCpu || cpu < 1 || cpu >= this.cpus || this.result) return -ENOSYS;
+		if (!this.secondaries.length && !this.standby.size) {
+			for (let c = cpu + 1; c < this.cpus; c++) {
+				const go = new Int32Array(new SharedArrayBuffer(16));
+				const started = this.spawnCpuThread(c, 0n, go, false);
+				if (started) this.standby.set(c, { ...started, go });
+			}
+		}
+		const waiting = this.standby.get(cpu);
+		if (waiting) {
+			this.standby.delete(cpu);
+			new BigInt64Array(waiting.go.buffer)[1] = idle;
+			Atomics.store(waiting.go, 0, 1);
+			Atomics.notify(waiting.go, 0);
+		}
+		const started = waiting ?? this.spawnCpuThread(cpu, idle, undefined, true);
+		if (!started) return -ENOSYS;
+		this.secondaries.push(started.ep);
+		this.jitMirrors.push(started.jitMirror);
+		return 0;
+	}
+
+	/** Start CPU `cpu`'s thread (Platform.spawnCpu); undefined, logged, if the platform cannot. */
+	spawnCpuThread(cpu: number, idle: bigint, go: Int32Array | undefined, log: boolean): { ep: CpuEndpoint; jitMirror: Float64Array } | undefined {
+		const spawn = this.opts.spawnCpu!;
 		const flag = this.exports?.__wasm_init_memory_flag;
 		const jitMirror = new Float64Array(new SharedArrayBuffer(JIT_MIRROR_WORDS * 8));
 		let ep: CpuEndpoint;
 		try {
 			ep = spawn({
-				cpu, idle, module: this.opts.module, memory: this.memory, cpus: this.cpus,
+				cpu, idle, go, module: this.opts.module, memory: this.memory, cpus: this.cpus,
 				initFlag: flag instanceof WebAssembly.Global ? Number(flag.value) : 0,
 				irqWord0: this.irqAddr ?? 0,
 				epochMs: performance.timeOrigin - this.wasi.monoOffset, clock: this.sharedClock(),
@@ -665,16 +703,14 @@ export class Kernel {
 				console: this.conRing!.buffer, consoleFull: this.conReader ? "post" : "wait",
 			});
 		} catch (e) {
-			this.log(`[host] cannot start CPU ${cpu}: ${(e as Error)?.message ?? e}`);
-			return -ENOSYS;
+			if (log) this.log(`[host] cannot start CPU ${cpu}: ${(e as Error)?.message ?? e}`);
+			return undefined;
 		}
-		this.secondaries.push(ep);
-		this.jitMirrors.push(jitMirror);
 		ep.listen({
 			message: (m) => this.onCpuMessage(m),
 			error: (e) => this.fatal(`CPU ${cpu}: ${errorText(e)}`),
 		});
-		return 0;
+		return { ep, jitMirror };
 	}
 
 	/**
