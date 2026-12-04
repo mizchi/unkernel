@@ -375,7 +375,7 @@ layer: boot to a prompt 0.25 s (Alpine) and 0.32 s (Debian) from
 
 - **Alpine** (`distro/alpine/`): the minirootfs as Alpine builds it
   (stock busybox, zlib, openssl and apk-tools), busybox init with `etc/inittab` (the layer's rc,
-  welcome and net, `/etc/kw-binfmt.sh` for qemu-user, `kwtty login` on hvc0,
+  welcome and net (the rc registers qemu-user's formats), `kwtty login` on hvc0,
   `kwtty serve`, the layer's shutdown), and what "In the Alpine image"
   below lists. OpenSSL's engines, `legacy.so` and `*.dist` stay (the image
   is paged in on demand, not RAM-resident). An `apk add` cut off
@@ -560,11 +560,11 @@ The files are in `guest/distro/alpine/rootfs/`.
   after a complete transfer, so `curl | sh` does not stream.
 - **Foreign binaries**: x86_64, riscv64, i386 (i486-i686) and arm
   (armv5-armv7, little-endian; the kernel has no AArch32) run through
-  qemu-user. The inittab runs `/etc/kw-binfmt.sh`, which registers the
-  four ELF types (flag P, `CONFIG_BINFMT_MISC`) with the interpreter
-  `/etc/kw-qemu`. WASI `.wasm` programs go to `/usr/lib/kw/kwwasi`, which
+  qemu-user. The kw layer's rc registers the four ELF types (flag P,
+  `CONFIG_BINFMT_MISC`) with the interpreter `/etc/kw-qemu` where the
+  image has it. WASI `.wasm` programs go to `/usr/lib/kw/kwwasi`, which
   runs them on the host's wasm engine (js.md, WASI programs); the kw
-  layer's rc registers it. **Guest only: never run kw-binfmt.sh on the
+  layer's rc registers it. **Guest only: never run `kwbox rc` on the
   host.**
   The first time an architecture is needed (as root, through `sudo -n` for
   the user (`kw-qemu --kw-install`), with a network, under
