@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Unit tests for the CowDisk overlay logic (core/block.ts) with a fake store,
-// the kwsparse format, FileDisk, Kernel.requestSync() and the disk side of
+// the kwsparse format and its zero-block scan, FileDisk, Kernel.requestSync() and the disk side of
 // machine snapshots (write generations, sealing, snapshotDiskMismatch), and
 // HttpBase's read-ahead against a local Range server.
 //
 //   node --test test/block.test.ts
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -366,6 +367,31 @@ test("zero blocks: a span outside the view is refused", () => {
 	assert.equal(isZeroBytes(b, 0, 4096), true);
 	for (const [offset, length] of [[0, 4100], [4, 4096], [-4, 4096], [0, -4], [0.5, 64]])
 		assert.throws(() => isZeroBytes(b, offset!, length!), RangeError);
+});
+
+// The documented command on zero-scan.ts rebuilds its embedded module byte for byte.
+const zig = (() => {
+	try {
+		const v = execFileSync("zig", ["version"], { encoding: "utf8" }).trim();
+		return v.startsWith("0.16.") ? true : `zig ${v}, need 0.16`;
+	} catch {
+		return "zig is not on PATH";
+	}
+})();
+test("zero blocks: the embedded scan module matches zero-scan.zig", { skip: zig === true ? false : zig }, () => {
+	const root = path.join(import.meta.dirname, "..");
+	const src = fs.readFileSync(path.join(root, "js/core/zero-scan.ts"), "utf8");
+	const cmd = /^\/\/ (zig build-exe (?:[^\n]*\\\n\/\/)*[^\n]*)/m.exec(src)![1]!.replace(/\\\n\/\//g, " ").trim().split(/\s+/);
+	const embedded = Uint8Array.from(/new Uint8Array\(\[([^\]]*)\]\)/.exec(src)![1]!.split(",").map((s) => s.trim()).filter(Boolean).map(Number));
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zero-scan-"));
+	try {
+		const out = path.join(dir, "zero-scan.wasm");
+		const args = cmd.slice(1).map((a) => (a.startsWith("-femit-bin=") ? `-femit-bin=${out}` : a));
+		execFileSync("zig", [...args, "--cache-dir", path.join(dir, "cache")], { cwd: root, stdio: "pipe" });
+		assert.deepEqual(new Uint8Array(fs.readFileSync(out)), embedded);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 test("restoreSnapshotMemory copies nonzero chunks and clears stale destination bytes", () => {
