@@ -172,7 +172,7 @@ diff --git a/mm/mm_init.c b/mm/mm_init.c
 +static void lazy_memmap_done_fn(struct work_struct *work)
 +{
 +	init_per_zone_wmark_min();
-+	pr_info("lazy memmap: %lu MiB initialised after boot\n",
++	printk(KERN_DEBUG "lazy memmap: %lu MiB initialised after boot\n",
 +		(lazy_memmap_end_pfn - lazy_memmap_start_pfn) >> (20 - PAGE_SHIFT));
 +}
 +static DECLARE_WORK(lazy_memmap_done_work, lazy_memmap_done_fn);

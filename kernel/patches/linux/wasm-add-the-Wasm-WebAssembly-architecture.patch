@@ -246,7 +246,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/kernel/ptrace.c                |  263 +++++
  arch/wasm/kernel/random.c                |   19 +
  arch/wasm/kernel/reboot.c                |   46 +
- arch/wasm/kernel/setup.c                 |   93 ++
+ arch/wasm/kernel/setup.c                 |  101 ++
  arch/wasm/kernel/signal.c                |  324 ++++++
  arch/wasm/kernel/smp.c                   |  204 ++++
  arch/wasm/kernel/sync.c                  |   35 +
@@ -269,7 +269,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  drivers/tty/hvc/Makefile                 |    1 +
  drivers/tty/hvc/hvc_wasm.c               |  174 ++++
  scripts/Makefile.clang                   |    1 +
- 106 files changed, 10496 insertions(+)
+ 106 files changed, 10504 insertions(+)
  create mode 100644 arch/wasm/Kbuild
  create mode 100644 arch/wasm/Kconfig
  create mode 100644 arch/wasm/Kconfig.debug
@@ -8346,7 +8346,7 @@ diff --git a/arch/wasm/kernel/setup.c b/arch/wasm/kernel/setup.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/kernel/setup.c
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,101 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +
 +#include <linux/init.h>
@@ -8355,6 +8355,7 @@ new file mode 100644
 +#include <linux/module.h>
 +#include <linux/mm.h>
 +#include <linux/sched/task.h>
++#include <asm/kw_emu.h>
 +#include <asm/processor.h>
 +#include <asm/random.h>
 +#include <asm/sections.h>
@@ -8370,7 +8371,8 @@ new file mode 100644
 +#ifdef CONFIG_LAZY_MEMMAP
 +/*
 + * Memory whose struct pages boot initialises: the kernel image, the memory
-+ * map of all of memory and kw_bootmem more (kw.bootmem=SIZE, default 96
++ * map of all of memory, kwemu's state of each further CPU (KW_CPU_SIZE,
++ * kw_smp_init_cpus()) and kw_bootmem more (kw.bootmem=SIZE, default 96
 + * MiB). The rest is initialised after boot (mm/mm_init.c, LAZY_MEMMAP), so
 + * boot does not take longer with more memory (about 17 ms per GiB here).
 + */
@@ -8407,10 +8409,16 @@ new file mode 100644
 +	memblock_add(memory_start, memory_end - memory_start);
 +	memblock_reserve(memory_start, kernel_end - memory_start);
 +#ifdef CONFIG_LAZY_MEMMAP
-+	if (kw_bootmem)
-+		lazy_memmap_reserve(kernel_end + kw_bootmem +
-+				    PFN_UP(memory_end - memory_start) * sizeof(struct page),
-+				    memory_end);
++	if (kw_bootmem) {
++		unsigned long boot = kernel_end + kw_bootmem +
++			PFN_UP(memory_end - memory_start) * sizeof(struct page);
++
++#ifdef CONFIG_SMP
++		boot += (min_t(unsigned long, wasm_cpu_count(), NR_CPUS) - 1) *
++			KW_CPU_SIZE;
++#endif
++		lazy_memmap_reserve(boot, memory_end);
++	}
 +#endif
 +#ifdef CONFIG_SMP
 +	/*
