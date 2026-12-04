@@ -16,9 +16,9 @@ template if missing).
 
 ## The overlay root
 
-- The base's `/init` (`guest/base/initramfs/init`, its header has the
-  sequence) mounts the data disk (ext4 labelled `kwdata`, found by its
-  label, never by device name) at `/data` with `noatime,commit=1`,
+- The base's `/init` (kwbox's init, `guest/src/kwboot.c`, its comment
+  has the sequence) mounts the data disk (ext4 labelled `kwdata`, found
+  by its label, never by device name) at `/data` with `noatime,commit=1`,
   `discard` if the device has it, and 1 s dirty expiry; then the distro
   image (label `kwroot`) read-only at `/kw/distro`, named by its
   `/usr/lib/kw-distro`. The root is the overlay
@@ -38,7 +38,11 @@ template if missing).
   `upper=data|tmpfs|none`, `why=`, `state=`, `dev=`, `fstype=`) for
   `kw-overlay`, `data-stop` and the page.
 - **Safe mode** is deterministic and for one boot: before the switch the
-  merged root is checked (its `/bin/sh` runs under `chroot`, its init,
+  merged root is checked (its `/bin/sh` runs under `chroot`, or only
+  exists when the upper has nothing that could change it: no `bin`,
+  `sbin`, `lib`, `usr/bin`, `usr/sbin`, `usr/lib`, `usr/local`,
+  `etc/inittab`, loader paths or preload, and no whiteout of `usr` or
+  `etc`; its init,
   `/usr/local/sbin/kw-init` or else `/sbin/init`, is executable and does
   not run `/usr/bin/kwtty`: an inittab or kw-init changed before kwbox,
   kernel/guest.md, Guest tools). If that fails, or the overlay does not mount, this boot
