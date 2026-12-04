@@ -106,6 +106,13 @@ export interface KWGlobal {
 	continuePaused?: () => void;
 	/** The running showcase (showcase.ts): skip the current step, pause and resume between steps. */
 	showcase?: { skip(): void; pause(): void; resume(): void };
+	/**
+	 * The kernel's download and compile (UP, or SMP for several CPUs), started by main.tsx
+	 * as soon as the page runs (JSPI there): boot.ts takes it (take(), once) instead of
+	 * loading the kernel itself, after the page has rendered, the preflight passed and
+	 * boot.ts loaded.
+	 */
+	earlyKernel?: { url: string; take(onProgress: (d: import("./sdk.ts").DownloadProgress) => void): Promise<WebAssembly.Module> };
 	/** The kernel once user space runs (rejects if it never does), once the boot module runs. */
 	ready?: () => Promise<KernelHandle>;
 	/** The terminals, once the boot module runs ("windows": the name the browser tests use). */

@@ -49,7 +49,7 @@
 //   camera starts.
 import type { CameraChunkSink, CameraFormat, CameraSource } from "../core/camera.ts";
 import { camera420, camera420Layout, cameraCompressed, rgbaTo, yuv420To, type CameraCodec, type CameraPixelFormat, type PlaneLayout } from "../core/camera-pixels.ts";
-import { CameraEncoder, colourOf, probeH264, type CameraColour, type CameraEncoderStats, type EncFrame, type EncWebCodecs, type H264Ladders } from "./camera-encoder.ts";
+import { CameraEncoder, colourOf, h264ProbeStore, probeH264, type CameraColour, type CameraEncoderStats, type EncFrame, type EncWebCodecs, type H264Ladders } from "./camera-encoder.ts";
 import { requestUserMedia, stopUserMedia } from "./user-media.ts";
 
 /**
@@ -150,7 +150,7 @@ export function createCamera(opts: CameraOptions = {}): Camera {
 	const wc: EncWebCodecs | undefined = opts.webCodecs ?? ((globalThis as { VideoEncoder?: unknown }).VideoEncoder ? (globalThis as unknown as EncWebCodecs) : undefined);
 	let ladders: H264Ladders | null = null;
 	let encoder: CameraEncoder | null = null;
-	const probe: Promise<void> = opts.h264 === false || !wc ? Promise.resolve() : probeH264(wc).then((l) => {
+	const probe: Promise<void> = opts.h264 === false || !wc ? Promise.resolve() : probeH264(wc, undefined, opts.webCodecs ? undefined : h264ProbeStore()).then((l) => {
 		ladders = l;
 		stats.h264 = !!l;
 		log(l ? `[camera] H.264 offered (${[...l.values()][0]!.map((r) => `${r.profile.name} ${r.acc}`).join(", ")} at 640x480)` : "[camera] the browser's encoder does not make H.264 at every size: not offered");
