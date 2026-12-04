@@ -6,7 +6,7 @@ upstream project (unkernel as it is, which keeps its kernel patch series
 close to Linux) and which stay this fork's own because they change how
 the kernel or the guest behaves. Measured with `test/boot-bench.ts`
 (Node, `--fresh`: each boot in a new process, the kernel's code cold;
-Alpine, 2 GiB, median of 9) and `web/test/boot-bench.mjs` (headless
+Alpine unless it says Debian, 2 GiB, median of 9) and `web/test/boot-bench.mjs` (headless
 Chromium, the built page), 2026-12-04, in this container (4 host
 threads).
 
@@ -20,6 +20,15 @@ threads).
 The page in worker mode on 4 CPUs (its default where it can), warm (code
 and HTTP caches): 506 ms from the page's start to the prompt with the
 CPUs brought up in `smp_init()`, 414 ms now; one CPU 403 ms.
+
+Debian on this fork's kernel, Node, cold, one CPU, prompt (median of 9,
+the image as upstream builds it against this one; with `--net` the DHCP
+lease too):
+
+| | no network | `--net` |
+| --- | ---: | ---: |
+| upstream's image | 297 ms | 332 ms |
+| this fork's image | 237 ms | 264 ms |
 
 ## Suited to upstream
 
@@ -51,7 +60,18 @@ Each is self-contained, keeps behaviour, and helps there as here.
   too, so a bring-up waits for one thread's start instead of one per CPU
   (Node: 3 CPUs 244 to about 100 ms). Useful upstream with or without the
   deferred bring-up below.
-- **Benchmarks** (`test/boot-bench.ts`, `web/test/boot-bench.mjs`).
+- **Debian's PID 1 in C** (`kwbox`, `kwboot.c` `kwsysv_main`;
+  `/usr/local/sbin/kw-init` a link to kwbox): bash's start as PID 1 was
+  about 30 ms of every boot. The same sequence and semantics: the layer's
+  rc, welcome and network called in the process, box64's binfmt formats,
+  sysv-rc's runlevel 2 after the network and 0 or 6 at the end (with
+  `/run/kw-runlevel`), the console and `kwtty serve` respawned (a child
+  that died within a second waits one), SIGUSR1/SIGUSR2, the machine id a
+  second later, the same shutdown. A Debian image with the link needs a
+  base that has it (the release pairs them); the safe-mode check skips an
+  init that is an ELF file. `kwnet_main background` closes its lock in the
+  caller, which now goes on. Prompt about 290 to 237 ms.
+- **Benchmarks** (`test/boot-bench.ts`, its `--net`, `web/test/boot-bench.mjs`).
 
 ## This fork's own
 
@@ -95,3 +115,17 @@ carry against Linux; they stay here unless upstream wants them.
   page cannot set engine flags, and the code cache removes it on later
   loads.
 - busybox init's own start in Alpine is about 22 ms (a dynamic busybox).
+- Debian's login shell: without the programs `/etc/profile` and
+  `~/.bashrc` run, `bash -lic true` is about 64 ms against 15 ms for
+  `bash -c true`, all of it bash's parser and interpreter and glibc's
+  malloc in user space (`--profile`). Those programs (`id`, `run-parts`,
+  `dircolors`) are about 7 ms of a login shell (34 against 27 ms warm,
+  2026-12-05); bash's `EUID`, a glob and LS_COLORS made at build time
+  avoid them, but rewrite Debian's startup files line by line, so they
+  stay. Removing every comment and blank line from the startup files
+  saves about 7 ms; the rest is Debian's own `/etc/bash.bashrc`,
+  `/etc/profile` and skeleton `~/.bashrc`, and the kw profile files,
+  which stay.
+- The DHCP lease script (`/usr/lib/kw/udhcpc`, five `ip` runs) in C: an
+  empty script leaves the prompt with `--net` where it was, since the job
+  runs niced and mostly after the prompt.
