@@ -21,6 +21,8 @@
 #                             (/usr/sbin/runlevel; no policy-rc.d)
 #   /usr/lib/kw-distro        "debian"
 #   /usr/lib/kw-image         debian-<version>-<hash of the tree>
+#   /usr/lib/kw-dircolors.sh  dircolors -b for xterm-256color, made by the
+#                             image's dircolors at build time, for ~/.bashrc
 #   /var/lib/apt/lists        the package lists of the image's date, as
 #                             apt-get update would leave them (pinned)
 #   /var/cache/apt/srcpkgcache.bin  apt's source cache of those lists, made
@@ -326,6 +328,7 @@ else
 			{ cat /tmp/kw-log; exit 1; }
 		[ \"\$(dpkg-query -W -f '\${db:Status-Abbrev}\n' $DEBIAN_PACKAGES | sort -u)\" = 'ii ' ]
 		update-rc.d sudo disable >> /tmp/kw-log 2>&1 || { cat /tmp/kw-log; exit 1; }
+		TERM=xterm-256color dircolors -b > /usr/lib/kw-dircolors.sh
 		cd $u
 		find . -mindepth 1 -cnewer /tmp/kw-stamp -type c | sort > /tmp/kw-gone
 		find . -mindepth 1 -cnewer /tmp/kw-stamp ! -type c ! -path './var/log/*' \\
@@ -355,7 +358,10 @@ policy="$stage/usr/sbin/policy-rc.d"
 # the input devices), then the account (guest/lib/stage.sh). The user's
 # ~/.bashrc (from /etc/skel) would set Debian's prompt over kw-prompt.sh's
 # in every shell: the two exact lines become no-ops, so that a change
-# upstream fails the build.
+# upstream fails the build. On the console's and kwtty's terminal
+# (xterm-256color) its LS_COLORS comes from /usr/lib/kw-dircolors.sh, the
+# image's dircolors -b for that terminal at build time, instead of running
+# dircolors (about 10 ms a shell).
 grep -q '^input:' "$stage/etc/group" || {
 	! awk -F: '$3 == 101 { f = 1 } END { exit !f }' "$stage/etc/group" ||
 		{ echo "debian: gid 101 is taken: pick another for the input group" >&2; exit 1; }
@@ -372,7 +378,28 @@ for l in ps1:
     if lines.count(l) != 1:
         sys.exit(f"debian: {f}: expected the line {l!r} once (upstream changed it?)")
 lines = ["    :  # unkernel: the prompt is /etc/profile.d/kw-prompt.sh's" if l in ps1 else l for l in lines]
+dc = '    test -r ~/.dircolors && eval "$(dircolors -b ~/.dircolors)" || eval "$(dircolors -b)"'
+if lines.count(dc) != 1:
+    sys.exit(f"debian: {f}: expected the line {dc!r} once (upstream changed it?)")
+lines = [dc.replace('|| eval', '|| { [ "$TERM" = xterm-256color ] && . /usr/lib/kw-dircolors.sh 2>/dev/null; } || eval') if l == dc else l for l in lines]
 open(f, "w").write("\n".join(lines))
+EOF
+# /etc/profile, which every login shell reads: bash's EUID instead of a
+# fork of id, and a glob instead of run-parts for /etc/profile.d (the same
+# files where their names are plain). Each program costs about 10 ms under
+# kwemu, on the way to the console's prompt.
+python3 -I - "$stage/etc/profile" <<'EOF'
+import sys
+f = sys.argv[1]
+text = open(f).read()
+edits = [('if [ "$(id -u)" -eq 0 ]; then', 'if [ "${EUID:-$(id -u)}" -eq 0 ]; then', 2),
+         ("  for i in $(run-parts --list --regex '^[a-zA-Z0-9_][a-zA-Z0-9._-]*\\.sh$' /etc/profile.d); do",
+          "  for i in /etc/profile.d/[a-zA-Z0-9_]*.sh; do  # unkernel: not run-parts", 1)]
+for old, new, n in edits:
+    if text.count(old) != n:
+        sys.exit(f"debian: {f}: expected {old!r} {n} time(s) (upstream changed it?)")
+    text = text.replace(old, new)
+open(f, "w").write(text)
 EOF
 printf '\n%s\n%s\n' '# unkernel: the kw profile files in interactive shells that are not login shells too' \
 	'[ -r /usr/lib/kw/shrc ] && . /usr/lib/kw/shrc' >> "$stage/etc/bash.bashrc"
