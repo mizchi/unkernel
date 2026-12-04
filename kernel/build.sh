@@ -165,7 +165,7 @@ build_toolchain() {
 		fi
 		mv "$src.tmp" "$src"
 	fi
-	if ! git -C "$src" log --oneline -3 | grep -q "linker scripts"; then
+	if ! git -C "$src" log --oneline "$LLVM_COMMIT..HEAD" | grep -q "linker scripts"; then
 		git_am "$src" "$root"/kernel/patches/llvm/*.patch
 	fi
 	if [ ! -f "$out/build.ninja" ]; then

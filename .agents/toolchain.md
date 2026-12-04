@@ -10,7 +10,9 @@
 - The patches: Joel Severin's GNU-ld linker-script support and
   weak-signature fix, forward-ported from LLVM 18 (stock wasm-ld has no
   linker scripts, which the kernel link needs), plus two fixes for
-  non-shared memory.
+  non-shared memory and `--zero-filled-memory` (no `memory.fill` of the
+  bss segments of an imported memory: the host always creates the
+  kernel's memory new, so it is all zero).
 - Why LLVM 22 and not linux-wasm's LLVM 18: clang 20 and later and Zig emit
   table64 `call_indirect` for wasm64, and an LLVM 18 wasm-ld links such
   objects into an invalid module.
@@ -23,7 +25,8 @@
   ```
 
   build.sh decides whether the patches are already applied by looking for
-  "linker scripts" in `git log -3`, so keep the subject of patch 0001.
+  "linker scripts" in the log after the pinned commit, so keep the subject
+  of patch 0001.
 - Kbuild runs everything through `kernel/tools/fake-llvm/llvm-wrapper.py`.
 
 ## Binaryen
