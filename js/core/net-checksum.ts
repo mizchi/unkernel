@@ -57,6 +57,11 @@ function getSimd(): Simd | null {
 	return simd;
 }
 
+/** Whether the SIMD module loaded (sums of 512 to 65535 bytes use it). */
+export function hasSimdChecksum(): boolean {
+	return getSimd() !== null;
+}
+
 function simdSum16(bytes: Uint8Array, off: number, length: number): number | undefined {
 	if (length < 512 || length > 65535 || off < 0 || off + length > bytes.length) return;
 	const host = getSimd();
