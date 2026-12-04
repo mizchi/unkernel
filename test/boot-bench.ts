@@ -6,11 +6,13 @@
 // compile (the browser compiles once per page load too).
 //
 //   node test/boot-bench.ts [--kernel FILE[,FILE...]] [--distro FILE|none[,...]]
-//        [--runs N] [--mem MiB] [--cpus N] [--append "..."] [--no-jit] [--fresh] [--json] [--log]
+//        [--runs N] [--mem MiB] [--cpus N] [--append "..."] [--net] [--no-jit] [--fresh] [--json] [--log]
 //
 // --cpus N boots the bundle's SMP kernel on N CPUs (each a worker thread),
 // as the page's worker mode does by default.
 // --append adds to the bundle's command line ("console=hvc0 rdinit=/init").
+// --net attaches the network the CLI does by default (direct, with its
+// DHCP server), so the guest's DHCP runs during boot as on the page.
 // Several kernels (or distros, paired with the kernels by position; one
 // for all) are variants, booted in turn within each run so that they share
 // the host's state, each with its own median: an A/B comparison.
@@ -48,6 +50,7 @@ const memoryMiB = Number(opt("mem", "2048"));
 const append = opt("append", "");
 const cpus = Number(opt("cpus", "1"));
 const jit = !flag("no-jit");
+const net = flag("net");
 const log = flag("log");
 
 type Run = { compile: number; firstOut: number; kinit: number; init: number; prompt: number; exit: number };
@@ -77,6 +80,7 @@ async function boot(bytes: Uint8Array<ArrayBuffer>, distro: string | undefined):
 		memoryMiB,
 		jit,
 		...(cpus > 1 ? { cpus } : {}),
+		...(net ? { net: { kind: "net", backend: { kind: "direct" }, hostLoopback: true } as const } : {}),
 		...(append ? { cmdline: `console=hvc0 rdinit=/init ${append}` } : {}),
 		onProgress: (p) => { if (p.stage === "start") start = performance.now(); },
 	});
@@ -115,6 +119,7 @@ function bootFresh(k: string, d: string): Run {
 	const args = [process.argv[1]!, "--kernel", k, "--distro", d, "--runs", "1", "--mem", String(memoryMiB), "--cpus", String(cpus), "--json"];
 	if (append) args.push("--append", append);
 	if (!jit) args.push("--no-jit");
+	if (net) args.push("--net");
 	const out = execFileSync(process.execPath, [...process.execArgv, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
 	return JSON.parse(out.trim().split("\n").pop()!).variants[0].results[0];
 }
