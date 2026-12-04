@@ -11,11 +11,14 @@
  *                         (kwvsock.c), shm (kwshm.c), wasi (kwwasi.c), cmd
  *                         (kwcmd.c), hotplug (kwhotplug.c), vtest
  *                         (gl/bridge/vtest-bridge.c, the guest GL
- *                         forwarder: vtest clients to the host),
+ *                         forwarder: vtest clients to the host), rc,
+ *                         welcome and label (kwboot.c: steps of boot),
  *                         with argv[0] and the process name (comm) the
  *                         program's own (kwtty, ..., vtest-bridge), so ps,
  *                         top and pidof tell the tools apart and their
  *                         messages keep their names
+ *   /init                 the base initramfs's /init (kwboot.c), a link to
+ *                         kwbox: the kernel runs it with that argv[0]
  *   /usr/lib/kw/kwwasi    kwwasi: binfmt_misc's interpreter for WASI
  *                         programs (/usr/lib/kw/rc registers this path,
  *                         and the kernel passes it as argv[0]; it cannot
@@ -50,6 +53,7 @@
 
 typedef int tool_main(int argc, char **argv);
 tool_main kwtty_main, kw9p_main, kwvsock_main, kwshm_main, kwwasi_main, kwcmd_main, kwhotplug_main, vtest_bridge_main;
+tool_main kwrc_main, kwwelcome_main, kwlabel_main, kwinit_main;
 
 /* kwbox's name for each, and the program's own (argv[0], comm). */
 static const struct { const char *name, *prog; tool_main *main; } tools[] = {
@@ -58,6 +62,8 @@ static const struct { const char *name, *prog; tool_main *main; } tools[] = {
 	{ "wasi", "kwwasi", kwwasi_main }, { "cmd", "kwcmd", kwcmd_main },
 	{ "hotplug", "kwhotplug", kwhotplug_main },
 	{ "vtest", "vtest-bridge", vtest_bridge_main },
+	{ "rc", "kwrc", kwrc_main }, { "welcome", "kwwelcome", kwwelcome_main },
+	{ "label", "kwlabel", kwlabel_main },
 };
 
 static uint32_t le32(const unsigned char *p)
@@ -66,26 +72,26 @@ static uint32_t le32(const unsigned char *p)
 }
 
 /* kwbox growfs DEV DIR: the superblock (offset 1024 on DEV) gives the
- * block size and count, BLKGETSIZE64 the device's size. */
-static int growfs_main(int argc, char **argv)
+ * block size and count, BLKGETSIZE64 the device's size. What it did goes
+ * to @out, its errors to @err (the base's /init, kwboot.c, has both in
+ * one message). */
+int kw_growfs(const char *devpath, const char *dirpath, FILE *out, FILE *err)
 {
 	unsigned char sb[1024];
 	uint64_t bytes, old, n;
 	uint32_t bs;
 	int dev, dir;
 
-	if (argc != 3) {
-		fprintf(stderr, "usage: kwbox growfs DEV DIR\n");
-		return 2;
-	}
-	dev = open(argv[1], O_RDONLY | O_CLOEXEC);
+	dev = open(devpath, O_RDONLY | O_CLOEXEC);
 	if (dev < 0 || ioctl(dev, BLKGETSIZE64, &bytes) < 0 || pread(dev, sb, sizeof(sb), 1024) != sizeof(sb)) {
-		fprintf(stderr, "growfs: %s: %s\n", argv[1], strerror(errno));
+		fprintf(err, "growfs: %s: %s\n", devpath, strerror(errno));
+		if (dev >= 0)
+			close(dev);
 		return 1;
 	}
 	close(dev);
 	if (sb[56] != 0x53 || sb[57] != 0xef || le32(sb + 24) > 6) {
-		fprintf(stderr, "growfs: %s: not an ext4 file system\n", argv[1]);
+		fprintf(err, "growfs: %s: not an ext4 file system\n", devpath);
 		return 1;
 	}
 	bs = 1024u << le32(sb + 24);
@@ -93,15 +99,26 @@ static int growfs_main(int argc, char **argv)
 	n = bytes / bs;
 	if (n <= old)
 		return 0;
-	dir = open(argv[2], O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	dir = open(dirpath, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	if (dir < 0 || ioctl(dir, EXT4_IOC_RESIZE_FS, &n) < 0) {
-		fprintf(stderr, "growfs: %s: %s\n", argv[2], strerror(errno));
+		fprintf(err, "growfs: %s: %s\n", dirpath, strerror(errno));
+		if (dir >= 0)
+			close(dir);
 		return 1;
 	}
 	close(dir);
-	printf("grew %s from %llu MiB to %llu MiB\n", argv[2],
-	       (unsigned long long)(old * bs >> 20), (unsigned long long)(n * bs >> 20));
+	fprintf(out, "grew %s from %llu MiB to %llu MiB\n", dirpath,
+		(unsigned long long)(old * bs >> 20), (unsigned long long)(n * bs >> 20));
 	return 0;
+}
+
+static int growfs_main(int argc, char **argv)
+{
+	if (argc != 3) {
+		fprintf(stderr, "usage: kwbox growfs DEV DIR\n");
+		return 2;
+	}
+	return kw_growfs(argv[1], argv[2], stdout, stderr);
 }
 
 int main(int argc, char **argv)
@@ -111,6 +128,8 @@ int main(int argc, char **argv)
 	base = base ? base + 1 : argc ? argv[0] : "kwbox";
 	if (argc && !strcmp(argv[0], "/usr/lib/kw/kwwasi"))
 		return kwwasi_main(argc, argv);
+	if (argc && !strcmp(argv[0], "/init"))
+		return kwinit_main(argc, argv);
 	if (strcmp(base, "kwbox"))
 		return kwcmd_main(argc, argv);
 	for (size_t i = 0; argc >= 2 && i < sizeof(tools) / sizeof(tools[0]); i++) {
@@ -123,6 +142,6 @@ int main(int argc, char **argv)
 	}
 	if (argc >= 2 && !strcmp(argv[1], "growfs"))
 		return growfs_main(argc - 1, argv + 1);
-	fprintf(stderr, "usage: kwbox TOOL [ARG...], TOOL one of tty 9p vsock shm wasi cmd vtest growfs\n");
+	fprintf(stderr, "usage: kwbox TOOL [ARG...], TOOL one of tty 9p vsock shm wasi cmd hotplug vtest rc welcome label growfs\n");
 	return 2;
 }

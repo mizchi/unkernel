@@ -693,7 +693,7 @@ deploying the page needs no kernel toolchain.
   data]`); worker mode passes the URL. The image is the read-only
   `/dev/wda`, the data disk `/dev/wdb`. The bundle's own command line is
   used unless `?append=` gives one (`?root=` appends `kw.root=`). Once
-  user space runs, boot.ts reads `/run/kw-base` (guest/base/initramfs/init)
+  user space runs, boot.ts reads `/run/kw-base` (the base's /init, guest/src/kwboot.c)
   for the Distro and Root rows, About (the image id) and diagnostics'
   config line (`distro=`, `image=`). Where a feature or text is Alpine's
   (apk, wget), it is gated on `cfg.guest === "alpine"` (Rules,

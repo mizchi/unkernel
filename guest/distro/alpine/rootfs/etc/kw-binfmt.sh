@@ -12,7 +12,7 @@
 
 d=/proc/sys/fs/binfmt_misc
 [ -d $d ] || exit 0
-mountpoint -q $d || exit 0
+[ -e $d/register ] || exit 0   # mounted (rc mounts it)
 reg() { [ -e $d/$1 ] || printf '%s\n' ":$1:M::$2:$3:/etc/kw-qemu:P" > $d/register; }
 reg x86_64 '\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x3e\x00' \
 	'\xff\xff\xff\xff\xff\xfe\xfe\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff'

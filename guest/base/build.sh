@@ -8,11 +8,14 @@
 # device, and makes the root an overlay of it with the changes on the data
 # disk (/data/distros/NAME) or in memory; with no distro it starts the base
 # shell. The files are real files in initramfs/ and rootfs/, at their
-# installed paths (guest/lib/stage.sh: install_tree); initramfs/init has
-# the boot sequence and the state on /data.
+# installed paths (guest/lib/stage.sh: install_tree); /init, kwbox's
+# (guest/src/kwboot.c, kwinit_main), has the boot sequence and the state on
+# /data.
 #
-#   /init, /bin/busybox     initramfs/init; Alpine's static busybox
-#                           (busybox-static, pinned in pins.sh) and its applets
+#   /init                   a link to kwbox (kw/layer/usr/bin/kwbox), which
+#                           runs kwboot.c's init by that name
+#   /bin/busybox            Alpine's static busybox (busybox-static, pinned
+#                           in pins.sh) and its applets
 #   /kw/lib/sysinit          sysinit of the base shell (etc/inittab)
 #   /kw/layer/              rootfs/: the top lower layer of the root, so
 #                           every distro has it (RAM-resident: keep it
@@ -126,9 +129,11 @@ for t in "${tools[@]}"; do
 	objs+=("$obj/$t.o")
 done
 "${cc_guest[@]}" -c -DVTEST_BRIDGE_STREAM_ONLY -Dmain=vtest_bridge_main -o "$obj/vtest-bridge.o" "$root/gl/bridge/vtest-bridge.c"
-"${cc_guest[@]}" -o "$layer/usr/bin/kwbox" "$guest/src/kwbox.c" "${objs[@]}" "$obj/vtest-bridge.o"
+"${cc_guest[@]}" -c -o "$obj/kwboot.o" "$guest/src/kwboot.c"
+"${cc_guest[@]}" -o "$layer/usr/bin/kwbox" "$guest/src/kwbox.c" "${objs[@]}" "$obj/kwboot.o" "$obj/vtest-bridge.o"
 rm -rf "$obj"
 ln -s /kw/layer/usr/bin/kwbox "$stage/usr/bin/kwbox"   # for the base shell
+ln -s kw/layer/usr/bin/kwbox "$stage/init"
 ln -s ../../bin/kwbox "$layer/usr/lib/kw/kwwasi"
 install_tree "$src/rootfs" "$layer"
 # Guest Vulkan's ICD (vk/icd/build.sh, .agents/vk.md): the Vulkan loader's
