@@ -268,7 +268,8 @@ static void wait_cpus(void)
 		read_line("/sys/devices/system/cpu/online", online, sizeof(online));
 		if (!strcmp(present, online) || now_ms() > end)
 			return;
-		usleep(5000);
+		/* Longer than the idle that brings them up (kw.smp, 20 ms). */
+		usleep(25000);
 	}
 }
 

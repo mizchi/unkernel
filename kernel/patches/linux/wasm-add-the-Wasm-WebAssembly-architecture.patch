@@ -248,7 +248,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/kernel/reboot.c                |   46 +
  arch/wasm/kernel/setup.c                 |  101 ++
  arch/wasm/kernel/signal.c                |  324 ++++++
- arch/wasm/kernel/smp.c                   |  279 ++++++
+ arch/wasm/kernel/smp.c                   |  291 ++++++
  arch/wasm/kernel/sync.c                  |   35 +
  arch/wasm/kernel/sys.c                   |   27 +
  arch/wasm/kernel/syscall_table.c         |   24 +
@@ -269,7 +269,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  drivers/tty/hvc/Makefile                 |    1 +
  drivers/tty/hvc/hvc_wasm.c               |  174 ++++
  scripts/Makefile.clang                   |    1 +
- 106 files changed, 10595 insertions(+)
+ 106 files changed, 10607 insertions(+)
  create mode 100644 arch/wasm/Kbuild
  create mode 100644 arch/wasm/Kconfig
  create mode 100644 arch/wasm/Kconfig.debug
@@ -8797,7 +8797,7 @@ diff --git a/arch/wasm/kernel/smp.c b/arch/wasm/kernel/smp.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/kernel/smp.c
-@@ -0,0 +1,279 @@
+@@ -0,0 +1,291 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * SMP: one instance of the kernel module per CPU, each in its own host
@@ -8824,6 +8824,7 @@ new file mode 100644
 +#include <linux/sched/mm.h>
 +#include <linux/sched/task_stack.h>
 +#include <linux/smp.h>
++#include <linux/timekeeping.h>
 +#include <linux/workqueue.h>
 +#include <asm/irq.h>
 +#include <asm/kwcpu.h>
@@ -8840,14 +8841,18 @@ new file mode 100644
 + * its own kwemu with its own decoded and compiled code, so boot's short
 + * programs run colder spread over several CPUs than on one. smp_init()
 + * then brings up only this one (setup_max_cpus), and the first time CPU 0
-+ * idles for at least kw_smp_idle_ns once init runs (SYSTEM_RUNNING), a
-+ * work item brings up the rest (kw_smp_bringup_fn()); kwparkd does it
-+ * first if a park comes earlier (kw_smp_bringup_sync()). kw.smp=boot brings
-+ * them up in smp_init(); kw.smp=NS sets the idle (default 0: the first).
++ * idles for at least kw_smp_idle_ns once init runs (SYSTEM_RUNNING), or
++ * idles at all KW_SMP_LATE_NS after its first idle then, a work item
++ * brings up the rest (kw_smp_bringup_fn()); kwparkd does it first if a
++ * park comes earlier (kw_smp_bringup_sync()). A short idle is boot waiting
++ * for the host (a disk read in a browser), not boot done. kw.smp=boot
++ * brings them up in smp_init(); kw.smp=NS sets the idle (default 20 ms).
 + */
++#define KW_SMP_LATE_NS	NSEC_PER_SEC
 +static bool kw_smp_defer = true;
 +static bool kw_smp_pending, kw_smp_queued;
-+static long long kw_smp_idle_ns;
++static long long kw_smp_idle_ns = 20 * NSEC_PER_MSEC;
++static u64 kw_smp_first_idle;
 +
 +static int __init kw_smp_param(char *p)
 +{
@@ -8885,9 +8890,16 @@ new file mode 100644
 + */
 +bool kw_smp_idle(long long timeout)
 +{
++	u64 now;
++
 +	if (likely(!READ_ONCE(kw_smp_pending)) || kw_smp_queued ||
-+	    system_state != SYSTEM_RUNNING ||
-+	    (timeout >= 0 && timeout < kw_smp_idle_ns))
++	    system_state != SYSTEM_RUNNING)
++		return false;
++	now = ktime_get_mono_fast_ns();
++	if (!kw_smp_first_idle)
++		kw_smp_first_idle = now;
++	if (timeout >= 0 && timeout < kw_smp_idle_ns &&
++	    now - kw_smp_first_idle < KW_SMP_LATE_NS)
 +		return false;
 +	kw_smp_queued = true;
 +	schedule_work(&kw_smp_work);
