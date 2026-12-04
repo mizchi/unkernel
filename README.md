@@ -20,6 +20,8 @@ upstream. Remove an entry once its change lands on
 
 ### Emulator and kernel
 
+- Reuse AArch64 JIT data-TLB checks within blocks and in tight loops. [Upstream PR #36](https://github.com/pithings/unkernel/pull/36)
+- Park the kernel's PSI polling thread so guests can be snapshotted with a pressure trigger active. [Upstream PR #198](https://github.com/pithings/unkernel/pull/198)
 - Keep same-page JIT regions when chaining blocks. [Upstream PR #193](https://github.com/pithings/unkernel/pull/193)
 - Skip redundant validation of AArch64 bitfield immediates.
 - Omit AArch64 JIT register loads when the register is overwritten before its first read.
