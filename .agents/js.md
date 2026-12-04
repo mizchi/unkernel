@@ -463,7 +463,9 @@ parts that are easy to get wrong.
   (`camera-encoder.ts`, described at its top; `h264: false` turns it off):
   created, the camera probes `VideoEncoder.isConfigSupported` at kwcam's
   three sizes (Constrained Baseline, Main, High; prefer-hardware, then
-  no-preference) and offers H.264 (`compressed`) only where every size
+  no-preference; a page keeps the answer per user agent in localStorage,
+  `kw-camera-h264-probe:v1`, uses it at the next load and asks again 10 s
+  later) and offers H.264 (`compressed`) only where every size
   has a configuration; an H.264 stream gets a `CameraEncoder` that the
   track's VideoFrames go to from either path, unconverted (wrapped with
   the stream's timestamps; one of another size drawn into the stream's,
@@ -533,7 +535,9 @@ parts that are easy to get wrong.
   at exit), with `uptimeMs` brought up to date.
 - Kernel loading: `createKernelInWorker()` spawns the worker and, while
   it starts, compiles the kernel on the owner's thread
-  (`loadKernelModule()`: compileStreaming for URLs, a file read on Node)
+  (`loadKernelModule()`: compileStreaming for URLs, on the fetched
+  response itself when it is plain wasm, so the engine's code cache keyed
+  on it applies at the next load; a file read on Node)
   and posts the `WebAssembly.Module` in the boot message, so the
   `worker` progress stage may come before, during or after `compile`,
   `download` and `compiled`. If posting the Module throws and the source

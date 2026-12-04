@@ -117,6 +117,78 @@ async function gunzipBody(r: Response, headers: HeadersInit): Promise<Response> 
 	return new Response(out, { status: r.status, headers });
 }
 
+/**
+ * compileStreaming on `r` itself, with a clone of it counting the progress.
+ * Returns { module }, or, when the body is gzip (which compileStreaming
+ * cannot take), { rest }: the clone's body from its start, to gunzip as
+ * before (`r`'s own body is cancelled).
+ */
+async function compileNative(r: Response, url: string, opts: LoadOptions): Promise<{ module?: WebAssembly.Module; rest?: Response }> {
+	const probe = r.clone();
+	const reader = probe.body!.getReader();
+	const chunks: Uint8Array[] = [];
+	let head = 0;
+	let done = false;
+	while (head < 2) {
+		const c = await reader.read();
+		if (c.done) { done = true; break; }
+		chunks.push(c.value);
+		head += c.value.length;
+	}
+	const first = chunks.length === 1 ? chunks[0]! : concat(chunks);
+	if (isGzip(first)) {
+		void r.body?.cancel().catch(() => {});
+		const rest = new ReadableStream<Uint8Array>({
+			start(c) { c.enqueue(first); if (done) c.close(); },
+			async pull(c) {
+				const chunk = await reader.read();
+				if (chunk.done) c.close();
+				else c.enqueue(chunk.value);
+			},
+			cancel(reason) { return reader.cancel(reason); },
+		});
+		return { rest: new Response(rest, { status: r.status, headers: r.headers }) };
+	}
+	const total = expectedLength(r);
+	const report = (loaded: number, end: boolean) => opts.onProgress?.({ stage: "download", what: opts.what ?? "kernel", url, loaded, total, done: end });
+	let readError: unknown;
+	const counting = (async () => {
+		let loaded = first.length;
+		report(loaded, done);
+		while (!done) {
+			let c: ReadableStreamReadResult<Uint8Array>;
+			try {
+				c = await reader.read();
+			} catch (e) {
+				readError = e ?? new Error("read failed");
+				return;
+			}
+			if (c.done) break;
+			loaded += c.value.length;
+			report(loaded, false);
+		}
+		report(loaded, true);
+	})();
+	try {
+		const module = await WebAssembly.compileStreaming(r);
+		await counting;
+		return { module };
+	} catch (e) {
+		void reader.cancel().catch(() => {});
+		if (opts.signal?.aborted) throw new BootError("download", "aborted", { cause: opts.signal.reason });
+		if (readError !== undefined)
+			throw new BootError("download", `Fetching ${url} failed: ${(readError as Error)?.message ?? (e as Error).message}`, { cause: readError });
+		throw new BootError("compile", `Compiling the kernel failed: ${(e as Error).message}`, { cause: e });
+	}
+}
+
+function concat(parts: Uint8Array[]): Uint8Array {
+	const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+	let o = 0;
+	for (const p of parts) { out.set(p, o); o += p.length; }
+	return out;
+}
+
 /** Expected size of a response body: x-decoded-length (if a server sends it), else content-length if not compressed. */
 function expectedLength(r: Response): number {
 	return Number(r.headers.get("x-decoded-length") ||
@@ -250,6 +322,17 @@ export async function loadKernelModule(src: KernelSource, opts: LoadOptions = {}
 	}
 	const url = r.url || (isLocation(src) ? String(src) : "");
 	if (opts.smp || typeof WebAssembly.compileStreaming !== "function" || !r.body) return compile(await readResponse(r, url, { ...opts, what: "kernel" }));
+	// A response we fetched that is plain wasm goes to compileStreaming as it
+	// is: the engine keys its code cache on the response (V8: its URL and
+	// time in the HTTP cache), so a later load reuses the compiled, already
+	// optimised code instead of compiling again. A Response built here (to
+	// count progress or to gunzip) is never cached. A clone counts the
+	// progress and tells gzip apart by its first bytes.
+	if (isLocation(src) && /^application\/wasm\b/i.test(r.headers.get("content-type") ?? "")) {
+		const native = await compileNative(r, url, { ...opts, what: "kernel" });
+		if (native.module) return native.module;
+		r = native.rest!;
+	}
 	// Progress counts the bytes as they arrive (a .wasm.gz's, against its Content-Length).
 	const [counted, readError] = withProgress(r, url, { ...opts, what: "kernel" });
 	try {

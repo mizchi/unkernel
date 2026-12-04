@@ -22,7 +22,9 @@ which React replaces with the desktop. In `web/src/` (most files are described a
 their top):
 
 - Entry and state: `main.tsx` (entry: config, renders the app, preflight
-  with the SDK's `checkSupport()`), `config.ts` (the settings, kept in
+  with the SDK's `checkSupport()`, and starts the kernel's download and
+  compile at once, UP or SMP by `cfg.cpus`, which boot.ts takes:
+  `KW.earlyKernel`), `config.ts` (the settings, kept in
   localStorage, documented at its top), `store.ts` (the UI state, read
   with `useStore()`), `ui.ts` (`KW.ui`: the imperative API boot.ts and
   main.tsx drive, plus `nextSettings()`), `kw.ts` (`window.KW`),

@@ -822,7 +822,7 @@ export function start(): void {
 	const KSTAMP_RE = /^\[ *\d+\.\d+\] */;
 	// The base's check of the root with the data disk's changes failed, so this boot
 	// runs the plain image (safe mode), or it found no distro to boot and started its
-	// base shell (guest/base/initramfs/init).
+	// base shell (guest/src/kwboot.c, the base's /init).
 	let userTail = "", safeSeen = false, baseSeen = false;
 	const plain = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "").trim();
 	function watchUser(t: string) {
@@ -1498,7 +1498,7 @@ export function start(): void {
 		ui.check("distro", "Distro", cfg.distroWhy ? "warn" : "pass", distro.name, `${cfg.distroWhy ? `${cfg.distroWhy}; ` : ""}${distro.url}: ${info.fs}, ${fmtMiB(info.size)}, label ${info.label}, uuid ${info.uuid}; read-only /dev/wda, read with Range requests as the guest needs it`);
 		ui.hostLog(`[host] distro: ${distro.url} (${info.fs}, ${info.size} bytes, uuid ${info.uuid})${ms != null ? ` opened in ${fmtS(ms)}` : ""}`);
 	}
-	/** Once user space runs: /run/kw-base (guest/base/initramfs/init) says which image booted and where its changes go. */
+	/** Once user space runs: /run/kw-base (the base's /init, guest/src/kwboot.c) says which image booted and where its changes go. */
 	async function showBase(vm: KernelHandle) {
 		try {
 			// Shell builtins only: a program (cat) would be read from the distro image, over HTTP.
@@ -1750,9 +1750,11 @@ export function start(): void {
 		const t0 = performance.now();
 		// The kernel downloads and compiles on this thread in both modes (the engine compiles
 		// off-thread while it streams), so it overlaps the terminal's start and, in worker
-		// mode, the data disk lock; the worker then gets the compiled Module.
+		// mode, the data disk lock; the worker then gets the compiled Module. The load started
+		// in main.tsx already (KW.earlyKernel).
 		const load = (url: string) => {
-			const p = loadKernelModule(url, { what: "kernel", onProgress: onDownload }).catch((e: unknown) => {
+			const early = KW.earlyKernel?.url === url ? KW.earlyKernel : undefined; // main.tsx started it
+			const p = (early ? early.take(onDownload) : loadKernelModule(url, { what: "kernel", onProgress: onDownload })).catch((e: unknown) => {
 				const compile = e instanceof BootError && e.stage === "compile";
 				throw tag(e, compile ? "compile" : "fetch", compile ? "compile" : "kernel");
 			});
