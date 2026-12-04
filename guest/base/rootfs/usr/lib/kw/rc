@@ -36,50 +36,6 @@
 # relay for the image's user, which dials the page only when an app
 # connects (wland --boot; /usr/lib/kw/bin/wland).
 
-PATH=/run/kw-lower/bin
-m() { mountpoint -q "$2" || mount -t "$1" ${3:+-o "$3"} "$1" "$2"; }
-m cgroup2 /sys/fs/cgroup nosuid,nodev,noexec
-mkdir -p /dev/pts /dev/shm
-m devpts /dev/pts gid=5,mode=620,ptmxmode=666
-m tmpfs /dev/shm nosuid,nodev,mode=1777
-[ -e /dev/fd ] || ln -s /proc/self/fd /dev/fd
-for f in 0:stdin 1:stdout 2:stderr; do [ -e /dev/${f#*:} ] || ln -s /proc/self/fd/${f%:*} /dev/${f#*:}; done
-mkdir -p -m 1777 /run/lock
-h=
-IFS= read -r h 2>/dev/null < /etc/hostname
-case $h in '' | localhost | localhost.*) h=unkernel ;; esac
-hostname "$h"
-echo '0 2147483647' > /proc/sys/net/ipv4/ping_group_range
-d=/proc/sys/fs/binfmt_misc
-if [ -d $d ] && { mountpoint -q $d || mount -t binfmt_misc binfmt_misc $d 2>/dev/null; } &&
-	[ -x /usr/lib/kw/kwwasi ] && [ ! -e $d/wasi ]; then
-	printf '%s\n' ':wasi:M::\x00asm\x01\x00\x00\x00::/usr/lib/kw/kwwasi:P' > $d/register
-fi
-dev() {
-	g=$1 m=$2
-	shift 2
-	for f; do [ -e "$f" ] && chgrp "$g" "$f" 2>/dev/null && chmod "$m" "$f"; done
-}
-dev video 660 /dev/fb[0-9]* /dev/dri/card* /dev/udmabuf /dev/video*
-dev input 660 /dev/input/event* /dev/input/mice /dev/input/mouse* /dev/input/js*
-dev audio 660 /dev/dsp* /dev/audio* /dev/mixer* /dev/snd/*
-dev dialout 666 /dev/ttyACM*
-for f in /dev/fuse /dev/dri/renderD*; do [ -e "$f" ] && chmod 666 "$f"; done
-[ -x /usr/bin/kwbox ] && /usr/bin/kwbox hotplug
-for f in /sys/class/video4linux/video*; do
-	n= d= i=0
-	read -r n 2>/dev/null < $f/name
-	read -r d 2>/dev/null < $f/dev
-	read -r i 2>/dev/null < $f/index
-	[ "$n" = kwcam ] && [ -n "$d" ] || continue
-	l=v4l/by-path/platform-kwcam-video-index$i
-	mkdir -p /run/udev/data /dev/v4l/by-path
-	ln -sfn ../../${f##*/} /dev/$l
-	printf 'S:%s\nI:%s\nE:ID_V4L_VERSION=2\nE:ID_V4L_PRODUCT=unkernel host camera\nE:ID_V4L_CAPABILITIES=:capture:\nE:ID_PATH=platform-kwcam\nE:ID_PATH_TAG=platform-kwcam\nG:uaccess\nQ:uaccess\nV:1\n' \
-		$l "$(awk '{ printf "%d", $1 * 1000000 }' /proc/uptime)" > /run/udev/data/c$d
-done
-f=/sys/module/drm/parameters/vblankoffdelay
-[ -w $f ] && echo 100 > $f
-read -r c < /proc/cmdline
-case " $c " in *" kw.wayland=1 "*) [ -x /usr/lib/kw/bin/wland ] && /usr/lib/kw/bin/wland --boot ;; esac
-exit 0
+# kwbox rc (guest/src/kwboot.c) does all of it in one process: under kwemu
+# each command of a script is a fork and an exec, a millisecond or more.
+exec /usr/bin/kwbox rc

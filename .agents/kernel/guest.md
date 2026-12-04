@@ -19,8 +19,9 @@ rdinit=/init`, the data disk template, the SMP patch) and copies that to
 
 - Alpine's static busybox (`busybox-static`, pinned in `base/pins.sh`
   with its own Alpine release), every applet linked in `/bin` (names from
-  the binary's applet table), `/init` (`base/initramfs/init`: the boot
-  sequence and the state on `/data`, data-disk.md), the base shell
+  the binary's applet table), `/init` (a link to kwbox, whose init,
+  `guest/src/kwboot.c`, has the boot sequence and the state on `/data`,
+  data-disk.md), the base shell
   (`/etc/inittab`, `/kw/lib/sysinit`), and the kw layer at `/kw/layer`.
 - The kernel tests and benchmark (`guest/src/test/`: kwtest, abitest,
   kwbench; tests.md) are a second cpio archive after the image's, which the
@@ -164,7 +165,7 @@ with one floor: an image from before kwbox does not boot on a base with it
 - `/usr/lib/kw/net`: lo, and eth0 by DHCP with busybox udhcpc (lease
   script `/usr/lib/kw/udhcpc`, which writes `/etc/resolv.conf` only when
   it changes) on every distro. `net background` (the base shell, Debian's
-  kw-init; not Alpine's inittab) leaves DHCP to a job holding
+  kw-init and Alpine's inittab) leaves DHCP to a job holding
   `/run/kw-net.lock`, so the console's prompt can come before the lease;
   `net wait` waits for that job (with its failure, kept in
   `/run/kw-net.msg` instead of the console, it prints it and exits 1).
@@ -597,10 +598,12 @@ of its own with its `main` renamed (`-Dmain=kwtty_main`, so each still
 builds alone, as `test/wasi-binfmt.ts` and `gl/bridge/build-guest.sh` do).
 136 KB against 348 KB as seven programs (vtest-bridge adds 12 KB to it, 67
 KB alone; 2026-11-22). Callers name it: `kwbox TOOL ARGS` with TOOL `tty`,
-`9p`, `vsock`, `shm`, `wasi`, `cmd`, `hotplug` (kwhotplug, which rc starts) or `vtest` (the GL forwarder, which
+`9p`, `vsock`, `shm`, `wasi`, `cmd`, `hotplug` (kwhotplug, which rc starts), `vtest` (the GL forwarder, which
 serves Mesa's vtest socket; `gl` would also name virtio-gpu's path, which
-has no forwarder), or `growfs DEV DIR` (in `kwbox.c`: grows the ext4 on
-DEV mounted at DIR to DEV's size; the base's `/init` runs it on `/data`). The tool runs with argv[0] and the process name (comm)
+has no forwarder), `rc`, `welcome` or `label` (`kwboot.c`: steps of boot
+that were busybox scripts; under kwemu each fork and exec of an applet
+costs a millisecond or more), or `growfs DEV DIR` (in `kwbox.c`: grows the ext4 on
+DEV mounted at DIR to DEV's size; the base's `/init` does it on `/data`). The tool runs with argv[0] and the process name (comm)
 its program's own (`kwtty`, `kw9p`, ..., `vtest-bridge`): ps shows
 `{kwtty} /usr/bin/kwbox tty serve`, busybox `pidof kwtty` finds it
 (Debian's procps `pidof` matches argv[0], so there only `pidof kwbox`),
@@ -608,7 +611,8 @@ and the tools' messages keep their names. Under any other name kwbox is the
 host command of that name (kwcmd, below), so a host command may be named
 like a tool, but not `kwbox` or `kwcmd`. binfmt_misc cannot pass a TOOL,
 so `/usr/lib/kw/kwwasi` links to it and kwbox runs kwwasi for that exact
-argv[0], the path the layer's rc registers. The old paths
+argv[0], the path the layer's rc registers. The base's `/init` is a link
+to it too, and kwbox runs its init (`kwboot.c`) for argv[0] `/init`. The old paths
 (`/usr/bin/kwtty`, `kw9p`, ...) are gone: an image from before kwbox,
 whose init runs `/usr/bin/kwtty login|serve`, gets no console shell and no
 `kwtty serve` on this base, and neither does an image whose inittab or

@@ -13,7 +13,8 @@
 # install_tree).
 #
 #   /sbin/init                busybox init (the minirootfs's), etc/inittab:
-#                             the kw layer's rc, welcome and net (/usr/lib/kw/),
+#                             the kw layer's rc, welcome and net (/usr/lib/kw/;
+#                             net in the background),
 #                             the qemu-user binfmt formats, a shell on hvc0
 #                             and kwtty serve (respawned); the layer's
 #                             shutdown at poweroff

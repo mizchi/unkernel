@@ -162,7 +162,7 @@ export function createUi(cfg: Config) {
 		tsauthkey: "", // never shown: a saved one stays (tailscale.ts)
 		tsexit: savedExitNode(cfg.tsServer), // no setting either: kept per login server (tailscale.ts)
 	};
-	// Where the root's changes live on the data disk: per distro (guest/base/initramfs/init).
+	// Where the root's changes live on the data disk: per distro (guest/src/kwboot.c, the base's /init).
 	const upperDir = `/data/distros/${cfg.guest}/upper`;
 	const imageName = `${cfg.guest} image`;
 	const $ = initStore({
