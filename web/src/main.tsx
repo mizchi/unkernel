@@ -15,7 +15,7 @@ import { readConfig } from "./config.ts";
 import { initDrop } from "./drop.ts";
 import { KW } from "./kw.ts";
 import { previewEscape } from "./preview.ts";
-import { checkSupport } from "./sdk.ts";
+import { checkSupport, loadKernelModule, type DownloadProgress } from "./sdk.ts";
 import { initTheme } from "./themes/index.ts";
 import { browser, createUi } from "./ui.ts";
 
@@ -42,6 +42,28 @@ if (/Macintosh/.test(navigator.userAgent) && !navigator.maxTouchPoints) {
 const cfg = (KW.config = readConfig());
 const ui = createUi(cfg);
 KW.ui = ui;
+// The kernel downloads and compiles from now on, while the desktop renders, the preflight runs
+// and boot.ts loads (about a tenth of a second of the page's own start), as long as there is
+// JSPI (the preflight's check: without it the kernel is never downloaded): the SMP kernel for
+// several CPUs (cfg.cpus is 1 where smpBlocker() says it cannot run). boot.ts takes it
+// (KW.earlyKernel) when it loads the same URL, with the progress so far; a load that reloads
+// on another CPU count first (a suspended session's) leaves it.
+const earlyUrl = cfg.cpus > 1 ? cfg.kernelSmpUrl : cfg.kernelUrl;
+if (earlyUrl && typeof (WebAssembly as { Suspending?: unknown }).Suspending === "function" && !cfg.simulate.includes("nojspi")) {
+	const seen: DownloadProgress[] = [];
+	let listener: ((d: DownloadProgress) => void) | null = null;
+	const module = loadKernelModule(earlyUrl, { what: "kernel", onProgress: (d) => (listener ? listener(d) : seen.push(d)) });
+	module.catch(() => {}); // boot.ts reports a failure
+	KW.earlyKernel = {
+		url: earlyUrl,
+		take(onProgress) {
+			KW.earlyKernel = undefined;
+			for (const d of seen.splice(0)) onProgress(d);
+			listener = onProgress;
+			return module;
+		},
+	};
+}
 // The desktop theme first (themes/index.ts: a saved one other than the page's own is a chunk to fetch), so the first render is its.
 await initTheme();
 // Rendered at once (it replaces index.html's splash), so boot.ts finds the terminal's element.

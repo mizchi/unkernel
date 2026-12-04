@@ -10,7 +10,9 @@
 //   init), VideoEncoder.isConfigSupported for each size kwcam offers, for
 //   Constrained Baseline, Main and High, with prefer-hardware and then
 //   no-preference: a ladder of configurations per size, tried in that
-//   order. H.264 is offered only when every size has one.
+//   order. H.264 is offered only when every size has one. A page keeps the
+//   answer in localStorage (h264ProbeStore(), per user agent) and takes
+//   it from there at the next load, asking again in the background.
 // - CameraEncoder, one per guest stream: a VideoEncoder configured at the
 //   stream's size, rate and bitrate (`latencyMode: "realtime"`: no
 //   B-frames, a chunk per frame, in order; `avc: { format: "annexb" }`),
@@ -112,11 +114,70 @@ function encoderConfig(f: CameraFormat, rung: H264Rung): Record<string, unknown>
 }
 
 /**
+ * Where probeH264 keeps its answer between page loads (a string it made),
+ * so that a later load need not ask again: localStorage in a page
+ * (h264ProbeStore()).
+ */
+export interface H264ProbeStore {
+	get(): string | null;
+	set(value: string): void;
+}
+
+/** localStorage's entry for the probe, keyed by the browser (its user agent), or undefined where there is none. */
+export function h264ProbeStore(): H264ProbeStore | undefined {
+	const ls = (globalThis as { localStorage?: Storage }).localStorage;
+	const ua = (globalThis as { navigator?: { userAgent?: string } }).navigator?.userAgent;
+	if (!ls || !ua) return undefined;
+	const key = "kw-camera-h264-probe:v1";
+	return {
+		get: () => {
+			try {
+				const v = JSON.parse(ls.getItem(key) ?? "null");
+				return v?.ua === ua && typeof v.value === "string" ? v.value : null;
+			} catch { return null; }
+		},
+		set: (value) => { try { ls.setItem(key, JSON.stringify({ ua, value })); } catch {} },
+	};
+}
+
+const ladderText = (l: H264Ladders | null): string =>
+	JSON.stringify(l ? [...l].map(([k, rungs]) => [k, rungs.map((r) => [H264_PROFILES.indexOf(r.profile), r.acc])]) : null);
+
+function ladderOf(text: string, sizes: readonly (readonly [number, number])[]): H264Ladders | null | undefined {
+	try {
+		const v = JSON.parse(text) as [string, [number, H264Rung["acc"]][]][] | null;
+		if (v === null) return null;
+		const out: H264Ladders = new Map(v.map(([k, rungs]) => [k, rungs.map(([i, acc]) => ({ profile: H264_PROFILES[i]!, acc }))]));
+		const ok = sizes.every(([w, h]) => out.get(sizeKey(w, h))?.every((r) => r.profile && (r.acc === "prefer-hardware" || r.acc === "no-preference")));
+		return ok ? out : undefined;
+	} catch { return undefined; }
+}
+
+/**
  * Which H.264 configurations the browser's encoder takes at each of
  * kwcam's sizes (at 30 frames a second and the default bitrate), or null
- * when some size has none (or there is no VideoEncoder).
+ * when some size has none (or there is no VideoEncoder). With a store, the
+ * answer an earlier load kept, if any, at once: asking costs tens of
+ * milliseconds of the page's thread in Chromium (it sets up an encoder per
+ * configuration), on the way to the kernel's boot, since kwcam's formats
+ * are fixed at its init. The browser is then asked again `refreshMs` later
+ * (default 10 s), for the next load.
  */
-export async function probeH264(wc: EncWebCodecs | undefined, sizes = CAMERA_SIZES): Promise<H264Ladders | null> {
+export async function probeH264(wc: EncWebCodecs | undefined, sizes = CAMERA_SIZES, store?: H264ProbeStore, refreshMs = 10_000): Promise<H264Ladders | null> {
+	if (!wc?.VideoEncoder || typeof wc.VideoEncoder.isConfigSupported !== "function" || !wc.VideoFrame) return null;
+	const kept = store?.get();
+	const known = kept == null ? undefined : ladderOf(kept, sizes);
+	if (store && known !== undefined) {
+		const t = setTimeout(() => void askH264(wc, sizes).then((l) => store.set(ladderText(l)), () => {}), refreshMs);
+		(t as { unref?: () => void }).unref?.();
+		return known;
+	}
+	const l = await askH264(wc, sizes);
+	store?.set(ladderText(l));
+	return l;
+}
+
+async function askH264(wc: EncWebCodecs, sizes: readonly (readonly [number, number])[]): Promise<H264Ladders | null> {
 	if (!wc?.VideoEncoder || typeof wc.VideoEncoder.isConfigSupported !== "function" || !wc.VideoFrame) return null;
 	const out: H264Ladders = new Map();
 	await Promise.all(sizes.map(async ([w, h]) => {
