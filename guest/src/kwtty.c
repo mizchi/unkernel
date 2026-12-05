@@ -256,13 +256,19 @@ static void read_line(const char *path, char *buf, size_t size)
  * An SMP kernel brings its other CPUs up once boot is done, when CPU 0
  * first idles (arch/wasm smp.c): serve once they are online, so that a
  * program the host starts right after boot sees every CPU (nproc). At
- * most 10 s; the host retries its connection meanwhile.
+ * most 10 s; the host retries its connection meanwhile. Not with
+ * maxcpus=, nosmp or kw.smp=boot: the kernel brought up what it will
+ * before init then, and the CPUs above maxcpus= stay offline.
  */
 static void wait_cpus(void)
 {
 	int64_t end = now_ms() + 10000;
-	char present[64], online[64];
+	char present[64], online[64], cmdline[4096], *t;
 
+	read_line("/proc/cmdline", cmdline, sizeof(cmdline));
+	for (t = strtok(cmdline, " \n"); t; t = strtok(NULL, " \n"))
+		if (!strncmp(t, "maxcpus=", 8) || !strcmp(t, "nosmp") || !strcmp(t, "kw.smp=boot"))
+			return;
 	for (;;) {
 		read_line("/sys/devices/system/cpu/present", present, sizeof(present));
 		read_line("/sys/devices/system/cpu/online", online, sizeof(online));
