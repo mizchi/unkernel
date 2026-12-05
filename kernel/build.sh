@@ -187,6 +187,14 @@ build_toolchain() {
 		ln -sf "$(real_bin $t)" "$toolchain/$t"
 	done
 	ln -sf "$out/bin/lld" "$toolchain/wasm-ld"
+	llvm_patches_sum > "$toolchain/.llvm-patches"
+}
+
+# The wasm-ld patches a toolchain was built with (build_toolchain's stamp):
+# a kernel build rebuilds one from before a patch changed, since the
+# kernel's link takes a missing option silently (ld-option).
+llvm_patches_sum() {
+	cat "$root"/kernel/patches/llvm/*.patch | sha256sum | cut -d' ' -f1
 }
 
 prepare_kernel_tree() {
@@ -343,7 +351,8 @@ build_kernel() {
 		out="$kout_smp"
 		frags+=(kw_smp.config)
 	fi
-	[ -x "$toolchain/wasm-ld" ] || build_toolchain
+	[ -x "$toolchain/wasm-ld" ] && [ "$(cat "$toolchain/.llvm-patches" 2>/dev/null)" = "$(llvm_patches_sum)" ] ||
+		build_toolchain
 	prepare_kernel_tree
 	kernel_stamps
 	kwemu="$(kwemu_obj "$variant")" || exit 1
