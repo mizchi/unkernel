@@ -17,7 +17,10 @@ are this fork's (2026-12-04).
 Measured on upstream's own kernel and Alpine image (upstream/main
 5d0e62f), Node, cold, median of 9, 2026-12-05. Items 1 and 4 are on
 mizchi/unkernel as `up/cpu-threads` and `up/deferred-smp` (on upstream
-a406e9d); the others are local to the session that made them.
+a406e9d, which the fork has as `up/base`); the others are local to the
+session that made them. Reference PRs against `up/base`, with the diff
+that goes upstream, a Japanese summary and the English text to send:
+mizchi/unkernel#4 (item 1) and mizchi/unkernel#5 (item 4).
 
 | Alpine, 4 CPUs | "Run /init" | prompt |
 | --- | ---: | ---: |
@@ -38,7 +41,8 @@ a406e9d); the others are local to the session that made them.
    - [x] Failure while waiting, injected for CPU 2: logged, the CPU
      started afresh, `nproc` 4.
    - [x] Pushed (`up/cpu-threads`).
-   - [ ] Open the PR on pithings/unkernel.
+   - [x] Reference PR: mizchi/unkernel#4.
+   - [ ] Open the PR on pithings/unkernel (from another machine).
 2. **wasm-ld `--zero-filled-memory`** (`up/zero-filled-memory`: LLVM
    patch 0004, the `arch/wasm/Makefile` line, `build_toolchain`'s
    per-patch apply and the toolchain stamp). On its own the start function
@@ -58,7 +62,9 @@ a406e9d); the others are local to the session that made them.
    - [x] Cut on upstream/main and measured (table above); the SMP tests
      pass; `exec("nproc")` gives 4, `maxcpus=2` 2, `maxcpus=16` 4.
    - [x] Pushed (`up/deferred-smp`).
-   - [ ] Open the PR on pithings/unkernel; its description asks whether
+   - [x] Reference PR: mizchi/unkernel#5.
+   - [ ] Open the PR on pithings/unkernel after item 1, its table naming
+     item 1's number; its description asks whether
      this should be the default or opt-in (a console prompt may see one
      CPU for a moment).
 
