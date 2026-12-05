@@ -3,7 +3,8 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // The SDK's Wasm SIMD module (js/core/simd.ts): it loads, each export agrees
 // with a plain loop, and the embedded bytes are the build of simd.zig. The
-// callers' own paths are covered by test:block, test:net and test:display.
+// callers' own paths are covered by test:block, test:net, test:display and
+// test:audio.
 //
 //   node --test test/simd.test.ts
 import assert from "node:assert/strict";
@@ -13,7 +14,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { getSimd, SIMD_SCRATCH_BYTES } from "../js/core/simd.ts";
+import { getSimd, SIMD_PCM_SAMPLES, SIMD_SCRATCH_BYTES } from "../js/core/simd.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 
@@ -47,6 +48,22 @@ test("the SIMD module loads and its exports agree with plain loops", () => {
 		if (simd.scratch[i] !== want[0] || simd.scratch[i + 1] !== want[1] || simd.scratch[i + 2] !== want[2] || simd.scratch[i + 3] !== 255)
 			assert.fail(`rgba: pixel ${i / 4} is ${[...simd.scratch.subarray(i, i + 4)]}, not ${want}`);
 	}
+
+	for (const count of [0, 7, 8, 257, SIMD_PCM_SAMPLES]) {
+		simd.scratch.set(bytes.subarray(0, 2 * SIMD_PCM_SAMPLES));
+		const view = new DataView(bytes.buffer, 0, 2 * SIMD_PCM_SAMPLES);
+		let silent = true;
+		const want = Float32Array.from({ length: count }, (_, i) => {
+			const s = view.getInt16(2 * i, true);
+			silent &&= s === 0;
+			return s / 32768;
+		});
+		assert.equal(simd.pcmS16(count), silent ? 1 : 0, `pcmS16(${count}) silence`);
+		assert.deepEqual(simd.pcm.subarray(0, count), want, `pcmS16(${count})`);
+	}
+	simd.scratch.fill(0, 0, 2 * 300);
+	assert.equal(simd.pcmS16(300), 1, "zero samples are silent");
+	assert.equal(simd.pcmS16(SIMD_PCM_SAMPLES + 1), 0, "too many samples are refused");
 });
 
 const zig = process.env.ZIG ?? "zig";
