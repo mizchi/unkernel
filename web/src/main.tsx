@@ -49,7 +49,7 @@ KW.ui = ui;
 // (KW.earlyKernel) when it loads the same URL, with the progress so far; a load that reloads
 // on another CPU count first (a suspended session's) leaves it.
 const earlyUrl = cfg.cpus > 1 ? cfg.kernelSmpUrl : cfg.kernelUrl;
-if (earlyUrl && typeof (WebAssembly as { Suspending?: unknown }).Suspending === "function" && !cfg.simulate.includes("nojspi")) {
+if (earlyUrl && typeof WebAssembly === "object" && typeof (WebAssembly as { Suspending?: unknown }).Suspending === "function" && !cfg.simulate.includes("nojspi")) {
 	const seen: DownloadProgress[] = [];
 	let listener: ((d: DownloadProgress) => void) | null = null;
 	const module = loadKernelModule(earlyUrl, { what: "kernel", onProgress: (d) => (listener ? listener(d) : seen.push(d)) });
