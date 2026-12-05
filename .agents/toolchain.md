@@ -25,7 +25,9 @@
   ```
 
   build.sh applies each patch whose subject's first line is not in the
-  log after the pinned commit, so keep the subjects. It stamps the
+  log after the pinned commit, so keep the subjects; one whose subject is
+  there with other content (`git patch-id`) stops it, with the reset to
+  run. It stamps the
   toolchain with the patches' checksum (`vendor/toolchain/bin/.llvm-patches`):
   a kernel build rebuilds a toolchain whose patches changed, since the
   kernel's link takes a missing option silently (`ld-option`).
