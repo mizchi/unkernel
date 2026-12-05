@@ -706,9 +706,18 @@ export class Kernel {
 			if (log) this.log(`[host] cannot start CPU ${cpu}: ${(e as Error)?.message ?? e}`);
 			return undefined;
 		}
+		// A thread still waiting for its turn (the kernel may never ask for its
+		// CPU: maxcpus=) is dropped when it fails, and its CPU starts afresh at its turn.
+		const dropped = (msg: string) => {
+			if (this.standby.get(cpu)?.ep !== ep) return false;
+			this.standby.delete(cpu);
+			ep.terminate();
+			this.log(`[host] the waiting thread of CPU ${cpu} failed: ${msg}`);
+			return true;
+		};
 		ep.listen({
-			message: (m) => this.onCpuMessage(m),
-			error: (e) => this.fatal(`CPU ${cpu}: ${errorText(e)}`),
+			message: (m) => { if (m.t !== "fatal" || !dropped(m.msg)) this.onCpuMessage(m); },
+			error: (e) => { if (!dropped(errorText(e))) this.fatal(`CPU ${cpu}: ${errorText(e)}`); },
 		});
 		return { ep, jitMirror };
 	}

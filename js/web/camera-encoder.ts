@@ -125,7 +125,12 @@ export interface H264ProbeStore {
 
 /** localStorage's entry for the probe, keyed by the browser (its user agent), or undefined where there is none. */
 export function h264ProbeStore(): H264ProbeStore | undefined {
-	const ls = (globalThis as { localStorage?: Storage }).localStorage;
+	let ls: Storage | undefined;
+	try {
+		ls = (globalThis as { localStorage?: Storage }).localStorage;
+	} catch {
+		return undefined; // storage blocked (its getter throws SecurityError): probe every time
+	}
 	const ua = (globalThis as { navigator?: { userAgent?: string } }).navigator?.userAgent;
 	if (!ls || !ua) return undefined;
 	const key = "kw-camera-h264-probe:v1";
