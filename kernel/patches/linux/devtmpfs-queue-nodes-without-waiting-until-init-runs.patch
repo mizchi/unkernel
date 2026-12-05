@@ -1,0 +1,172 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 16:26:54 +0000
+Subject: [PATCH] devtmpfs: queue nodes without waiting until init runs on wasm
+
+Each devtmpfs_create_node() and devtmpfs_delete_node() waits for
+kdevtmpfs to handle its request. On wasm every such wait is two
+context switches through the JavaScript host, and the boot's device
+initcalls make about 25 requests: 3 to 9 ms of a 60 ms boot before
+the engine has optimised the kernel.
+
+Until the boot hands over to init, queue a copy of the request (with
+its own name and a reference on the device) and return. kdevtmpfs
+handles the queue in order (the list is now FIFO) when it next runs
+and frees the copies, warning about errors no caller sees. Before
+running init, kernel_init_freeable() calls devtmpfs_boot_done(), which
+stops the queueing and waits for a barrier request behind everything
+queued, so init's /dev is complete; from then on each request waits
+as before. A copy that cannot be allocated waits too.
+
+Other architectures keep the synchronous requests.
+---
+ drivers/base/devtmpfs.c | 69 +++++++++++++++++++++++++++++++++++++----
+ include/linux/device.h  |  2 ++
+ init/main.c             |  1 +
+ 3 files changed, 66 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/base/devtmpfs.c b/drivers/base/devtmpfs.c
+--- a/drivers/base/devtmpfs.c
++++ b/drivers/base/devtmpfs.c
+@@ -47,12 +47,21 @@ static struct req {
+ 	struct req *next;
+ 	struct completion done;
+ 	int err;
+-	const char *name;
++	const char *name;	/* NULL => a barrier */
+ 	umode_t mode;	/* 0 => delete */
+ 	kuid_t uid;
+ 	kgid_t gid;
+ 	struct device *dev;
+-} *requests;
++	bool async;	/* nobody waits: the thread frees it */
++} *requests, **requests_tail = &requests;
++
++/*
++ * On wasm each wait for kdevtmpfs is two context switches through the
++ * host, a large part of the boot's initcalls: until the boot hands over
++ * to init (devtmpfs_boot_done), requests are queued without waiting and
++ * handled in order when the thread next runs.
++ */
++static bool async_reqs = IS_ENABLED(CONFIG_WASM);
+ 
+ static int __init mount_param(char *str)
+ {
+@@ -159,13 +168,36 @@ static struct file_system_type dev_fs_type = {
+ 	.init_fs_context = devtmpfs_init_fs_context,
+ };
+ 
++static void devtmpfs_queue_req(struct req *req)
++{
++	req->next = NULL;
++	*requests_tail = req;
++	requests_tail = &req->next;
++}
++
+ static int devtmpfs_submit_req(struct req *req, const char *tmp)
+ {
+-	init_completion(&req->done);
++	struct req *copy;
+ 
+ 	spin_lock(&req_lock);
+-	req->next = requests;
+-	requests = req;
++	if (async_reqs && req->name) {
++		copy = kmemdup(req, sizeof(*req), GFP_ATOMIC);
++		if (copy && !tmp)
++			tmp = copy->name = kstrdup(req->name, GFP_ATOMIC);
++		if (copy && tmp) {
++			copy->name = tmp;
++			copy->async = true;
++			get_device(copy->dev);
++			devtmpfs_queue_req(copy);
++			spin_unlock(&req_lock);
++			wake_up_process(thread);
++			return 0;
++		}
++		kfree(copy);
++	}
++	init_completion(&req->done);
++	req->async = false;
++	devtmpfs_queue_req(req);
+ 	spin_unlock(&req_lock);
+ 
+ 	wake_up_process(thread);
+@@ -176,6 +208,19 @@ static int devtmpfs_submit_req(struct req *req, const char *tmp)
+ 	return req->err;
+ }
+ 
++/* Before init runs: from here on each request waits for its node. */
++void __init devtmpfs_boot_done(void)
++{
++	struct req req = { .name = NULL };
++
++	if (!thread)
++		return;
++	spin_lock(&req_lock);
++	async_reqs = false;
++	spin_unlock(&req_lock);
++	devtmpfs_submit_req(&req, NULL);
++}
++
+ int devtmpfs_create_node(struct device *dev)
+ {
+ 	const char *tmp = NULL;
+@@ -431,6 +476,8 @@ static __initdata DECLARE_COMPLETION(setup_done);
+ static int handle(const char *name, umode_t mode, kuid_t uid, kgid_t gid,
+ 		  struct device *dev)
+ {
++	if (!name)
++		return 0;
+ 	if (mode)
+ 		return handle_create(name, mode, uid, gid, dev);
+ 	else
+@@ -444,12 +491,22 @@ static void __noreturn devtmpfs_work_loop(void)
+ 		while (requests) {
+ 			struct req *req = requests;
+ 			requests = NULL;
++			requests_tail = &requests;
+ 			spin_unlock(&req_lock);
+ 			while (req) {
+ 				struct req *next = req->next;
+ 				req->err = handle(req->name, req->mode,
+ 						  req->uid, req->gid, req->dev);
+-				complete(&req->done);
++				if (req->async) {
++					if (req->err && req->err != -ENOENT)
++						pr_warn("%s: error %d\n",
++							req->name, req->err);
++					put_device(req->dev);
++					kfree(req->name);
++					kfree(req);
++				} else {
++					complete(&req->done);
++				}
+ 				req = next;
+ 			}
+ 			spin_lock(&req_lock);
+diff --git a/include/linux/device.h b/include/linux/device.h
+--- a/include/linux/device.h
++++ b/include/linux/device.h
+@@ -1371,8 +1371,10 @@ bool kill_device(struct device *dev);
+ 
+ #ifdef CONFIG_DEVTMPFS
+ int devtmpfs_mount(void);
++void devtmpfs_boot_done(void);
+ #else
+ static inline int devtmpfs_mount(void) { return 0; }
++static inline void devtmpfs_boot_done(void) { }
+ #endif
+ 
+ /* drivers/base/power/shutdown.c */
+diff --git a/init/main.c b/init/main.c
+--- a/init/main.c
++++ b/init/main.c
+@@ -1673,6 +1673,7 @@ static noinline void __init kernel_init_freeable(void)
+ 	page_alloc_init_late();
+ 
+ 	do_basic_setup();
++	devtmpfs_boot_done();
+ 
+ 	kunit_run_all_tests();
+ 

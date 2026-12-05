@@ -1,0 +1,268 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 15:34:42 +0000
+Subject: [PATCH] mm: add LAZY_MEMMAP, struct pages initialised after boot
+
+With FLATMEM, memmap_init() initialises the struct page of every page
+of RAM before the kernel can run anything else, and memblock_free_all()
+then frees them one MAX_ORDER block at a time. On a machine that
+emulates its CPU in software, as arch/wasm does, that is tens of
+milliseconds per GiB, on the path to init. DEFERRED_STRUCT_PAGE_INIT
+does not help there: it needs SPARSEMEM and a percpu allocator other
+than percpu-km, and it finishes before init runs.
+
+LAZY_MEMMAP lets an architecture hand all but the start of memory to
+lazy_memmap_reserve(): memblock keeps it reserved and noinit, so boot
+leaves its struct pages alone. The architecture's idle loop then calls
+lazy_memmap_idle(), which initialises and frees a few MAX_ORDER blocks
+at a time, and an allocation that finds its zone below the watermark
+initialises the next block itself, next to the hooks of
+DEFERRED_STRUCT_PAGE_INIT. When the last block is free a work item
+recomputes the watermarks and reserves for the zones' full size.
+
+The memory counts in totalram from the start, so the sizes boot derives
+from it (hash tables, min_free_kbytes, tmpfs) are those of the whole
+machine.
+---
+ include/linux/mm.h |  25 +++++++++
+ mm/Kconfig         |  13 +++++
+ mm/mm_init.c       | 124 +++++++++++++++++++++++++++++++++++++++++++++
+ mm/page_alloc.c    |   6 +++
+ 4 files changed, 168 insertions(+)
+
+diff --git a/include/linux/mm.h b/include/linux/mm.h
+--- a/include/linux/mm.h
++++ b/include/linux/mm.h
+@@ -4153,6 +4153,31 @@ extern int __meminit early_pfn_to_nid(unsigned long pfn);
+ #endif
+ 
+ extern void mem_init(void);
++
++#ifdef CONFIG_LAZY_MEMMAP
++/* mm/mm_init.c: struct pages initialised after boot (CONFIG_LAZY_MEMMAP). */
++extern bool lazy_memmap_active;
++void lazy_memmap_reserve(phys_addr_t start, phys_addr_t end);
++bool lazy_memmap_grow(struct zone *zone);
++bool lazy_memmap_idle(unsigned int blocks);
++static inline bool lazy_memmap_pending(void)
++{
++	return unlikely(READ_ONCE(lazy_memmap_active));
++}
++#else
++static inline bool lazy_memmap_pending(void)
++{
++	return false;
++}
++static inline bool lazy_memmap_grow(struct zone *zone)
++{
++	return false;
++}
++static inline bool lazy_memmap_idle(unsigned int blocks)
++{
++	return false;
++}
++#endif
+ extern void __init mmap_init(void);
+ 
+ extern void __show_mem(unsigned int flags, const nodemask_t *nodemask, int max_zone_idx);
+diff --git a/mm/Kconfig b/mm/Kconfig
+--- a/mm/Kconfig
++++ b/mm/Kconfig
+@@ -1180,6 +1180,19 @@ config DEFERRED_STRUCT_PAGE_INIT
+ 	  lifetime of the system until these kthreads finish the
+ 	  initialisation.
+ 
++config LAZY_MEMMAP
++	bool
++	depends on FLATMEM && !DEFERRED_STRUCT_PAGE_INIT
++	help
++	  The architecture names a range at the top of memory whose struct
++	  pages are not initialised at boot: that memory is left out of the
++	  buddy allocator until the architecture's idle loop initialises it
++	  and frees it (lazy_memmap_idle()), after boot, a few MAX_ORDER
++	  blocks at a time. An allocation that finds its zone below the
++	  watermark initialises the next block itself. Boot then costs the same whatever the size of
++	  memory. For machines whose memory initialisation is slow and whose
++	  memory is a single range (a FLATMEM kernel on a Wasm host).
++
+ config PAGE_IDLE_FLAG
+ 	bool
+ 	select PAGE_EXTENSION if !64BIT
+diff --git a/mm/mm_init.c b/mm/mm_init.c
+--- a/mm/mm_init.c
++++ b/mm/mm_init.c
+@@ -39,6 +39,7 @@
+ #include "slab.h"
+ #include "shuffle.h"
+ #include "vmalloc.h"
++#include <linux/kw_park.h>
+ 
+ #include <asm/setup.h>
+ 
+@@ -789,6 +790,125 @@ static inline void __init_deferred_page(unsigned long pfn, int nid)
+ }
+ #endif /* CONFIG_DEFERRED_STRUCT_PAGE_INIT */
+ 
++#ifdef CONFIG_LAZY_MEMMAP
++/*
++ * [lazy_memmap_start_pfn, lazy_memmap_end_pfn): memory whose struct pages
++ * boot leaves alone: the idle loop initialises and frees it a block at a
++ * time (lazy_memmap_idle()), and so does an allocation that finds the zone
++ * below its watermark. memblock has it reserved with MEMBLOCK_RSRV_NOINIT,
++ * so neither memmap_init_reserved_pages() nor memblock_free_all() touch
++ * it, and memmap_init_range() stops at it. totalram_pages() counts it from
++ * the start (tmpfs sizes, overcommit and the like see the whole memory);
++ * zones count it in managed_pages as it is freed.
++ */
++static unsigned long lazy_memmap_start_pfn __read_mostly = ULONG_MAX;
++static unsigned long lazy_memmap_next_pfn, lazy_memmap_end_pfn;
++bool lazy_memmap_active __read_mostly;
++static DEFINE_SPINLOCK(lazy_memmap_lock);
++
++void __init lazy_memmap_reserve(phys_addr_t start, phys_addr_t end)
++{
++	unsigned long spfn = ALIGN(PFN_UP(start), MAX_ORDER_NR_PAGES);
++	unsigned long epfn = PFN_DOWN(end);
++
++	if (spfn >= epfn)
++		return;
++	memblock_reserve(PFN_PHYS(spfn), PFN_PHYS(epfn - spfn));
++	memblock_reserved_mark_noinit(PFN_PHYS(spfn), PFN_PHYS(epfn - spfn));
++	lazy_memmap_start_pfn = lazy_memmap_next_pfn = spfn;
++	lazy_memmap_end_pfn = epfn;
++	totalram_pages_add(epfn - spfn);
++	WRITE_ONCE(lazy_memmap_active, true);
++}
++
++/*
++ * Initialise the struct pages of the next MAX_ORDER block and free it.
++ * False when there is none left. Called with lazy_memmap_lock held, from
++ * the idle loop and from the allocator (any context). __init_single_page()
++ * and __free_pages_core() are __meminit; this runs after boot only on a
++ * host that never frees kernel text (Wasm), hence __ref.
++ */
++static bool __ref lazy_memmap_one(void)
++{
++	unsigned long pfn = lazy_memmap_next_pfn, end, p;
++	int nid = 0, zid;
++	pg_data_t *pgdat = NODE_DATA(nid);
++
++	if (pfn >= lazy_memmap_end_pfn)
++		return false;
++	end = min(ALIGN(pfn + 1, MAX_ORDER_NR_PAGES), lazy_memmap_end_pfn);
++	for (zid = 0; zid < MAX_NR_ZONES - 1; zid++)
++		if (zone_spans_pfn(&pgdat->node_zones[zid], pfn))
++			break;
++	for (p = pfn; p < end; p++) {
++		__init_single_page(pfn_to_page(p), p, zid, nid);
++		if (pageblock_aligned(p))
++			init_pageblock_migratetype(pfn_to_page(p), MIGRATE_MOVABLE, false);
++	}
++	if (end - pfn == MAX_ORDER_NR_PAGES && IS_MAX_ORDER_ALIGNED(pfn)) {
++		__free_pages_core(pfn_to_page(pfn), MAX_PAGE_ORDER, MEMINIT_EARLY);
++	} else {
++		for (p = pfn; p < end; p++)
++			__free_pages_core(pfn_to_page(p), 0, MEMINIT_EARLY);
++	}
++	lazy_memmap_next_pfn = end;
++	return true;
++}
++
++/* All of it is free now: the watermarks and reserves for the zones' full size. */
++static void lazy_memmap_done_fn(struct work_struct *work)
++{
++	init_per_zone_wmark_min();
++	printk(KERN_DEBUG "lazy memmap: %lu MiB initialised after boot\n",
++		(lazy_memmap_end_pfn - lazy_memmap_start_pfn) >> (20 - PAGE_SHIFT));
++}
++static DECLARE_WORK(lazy_memmap_done_work, lazy_memmap_done_fn);
++
++/* Up to @blocks blocks; with lazy_memmap_lock held. */
++static void lazy_memmap_some(unsigned int blocks)
++{
++	while (blocks-- && lazy_memmap_one())
++		;
++	if (lazy_memmap_next_pfn >= lazy_memmap_end_pfn && lazy_memmap_active) {
++		WRITE_ONCE(lazy_memmap_active, false);
++		schedule_work(&lazy_memmap_done_work);
++	}
++}
++
++/* The allocator found @zone below its watermark: one more block, if any. */
++bool lazy_memmap_grow(struct zone *zone)
++{
++	unsigned long flags, before;
++
++	if (!lazy_memmap_pending() || !zone_spans_pfn(zone, lazy_memmap_start_pfn))
++		return false;
++	spin_lock_irqsave(&lazy_memmap_lock, flags);
++	before = lazy_memmap_next_pfn;
++	lazy_memmap_some(1);
++	spin_unlock_irqrestore(&lazy_memmap_lock, flags);
++	return lazy_memmap_next_pfn != before;
++}
++
++/*
++ * From the architecture's idle loop, which then lets the host run: up to
++ * @blocks more blocks, so the work fills time the CPU has nothing else to
++ * do. Returns whether it did some: then the caller goes back to the
++ * scheduler before it sleeps, for the next blocks or for the completion
++ * work the last block queued.
++ */
++bool lazy_memmap_idle(unsigned int blocks)
++{
++	unsigned long flags;
++
++	if (!lazy_memmap_pending())
++		return false;
++	spin_lock_irqsave(&lazy_memmap_lock, flags);
++	lazy_memmap_some(blocks);
++	spin_unlock_irqrestore(&lazy_memmap_lock, flags);
++	return true;
++}
++#endif /* CONFIG_LAZY_MEMMAP */
++
+ void __meminit init_deferred_page(unsigned long pfn, int nid)
+ {
+ 	__init_deferred_page(pfn, nid);
+@@ -880,6 +1000,10 @@ void __meminit memmap_init_range(unsigned long size, int nid, unsigned long zone
+ 		 * function.  They do not exist on hotplugged memory.
+ 		 */
+ 		if (context == MEMINIT_EARLY) {
++#ifdef CONFIG_LAZY_MEMMAP
++			if (pfn >= lazy_memmap_start_pfn)
++				break;
++#endif
+ 			if (defer_init(nid, pfn, zone_end_pfn)) {
+ 				deferred_struct_pages = true;
+ 				break;
+diff --git a/mm/page_alloc.c b/mm/page_alloc.c
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -3928,6 +3928,8 @@ get_page_from_freelist(gfp_t gfp_mask, unsigned int order, int alloc_flags,
+ 				if (_deferred_grow_zone(zone, order))
+ 					goto try_this_zone;
+ 			}
++			if (lazy_memmap_pending() && lazy_memmap_grow(zone))
++				goto try_this_zone;
+ 			/* Checked here to keep the fast path fast */
+ 			BUILD_BUG_ON(ALLOC_NO_WATERMARKS < NR_WMARK);
+ 			if (alloc_flags & ALLOC_NO_WATERMARKS)
+@@ -3962,6 +3964,8 @@ get_page_from_freelist(gfp_t gfp_mask, unsigned int order, int alloc_flags,
+ 				if (_deferred_grow_zone(zone, order))
+ 					goto try_this_zone;
+ 			}
++			if (lazy_memmap_pending() && lazy_memmap_grow(zone))
++				goto try_this_zone;
+ 		}
+ 	}
+ 
+@@ -5265,6 +5269,8 @@ unsigned long alloc_pages_bulk_noprof(gfp_t gfp, int preferred_nid,
+ 			if (_deferred_grow_zone(zone, 0))
+ 				goto retry_this_zone;
+ 		}
++		if (lazy_memmap_pending() && lazy_memmap_grow(zone))
++			goto retry_this_zone;
+ 	}
+ 
+ 	/*
