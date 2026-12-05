@@ -129,11 +129,17 @@ async function compileNative(r: Response, url: string, opts: LoadOptions): Promi
 	const chunks: Uint8Array[] = [];
 	let head = 0;
 	let done = false;
-	while (head < 2) {
-		const c = await reader.read();
-		if (c.done) { done = true; break; }
-		chunks.push(c.value);
-		head += c.value.length;
+	try {
+		while (head < 2) {
+			const c = await reader.read();
+			if (c.done) { done = true; break; }
+			chunks.push(c.value);
+			head += c.value.length;
+		}
+	} catch (e) {
+		void r.body?.cancel().catch(() => {});
+		if (opts.signal?.aborted) throw new BootError("download", "aborted", { cause: opts.signal.reason });
+		throw new BootError("download", `Fetching ${url} failed: ${(e as Error)?.message ?? e}`, { cause: e });
 	}
 	const first = chunks.length === 1 ? chunks[0]! : concat(chunks);
 	if (isGzip(first)) {
