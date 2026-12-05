@@ -45,9 +45,10 @@ Each is self-contained, keeps behaviour, and helps there as here.
   20 forks and execs under kwemu for `/init` alone. Same sequence,
   messages, safe mode and state on `/data`; the safe-mode check runs
   `/bin/sh` (a chroot) only when the upper holds something that could
-  change it, and otherwise checks without running it that it and its ELF
-  loader or `#!` interpreter are executable (a shell that starts and then
-  fails passes), which upstream may want to review on its own. Prompt
+  change it, and otherwise checks without running it that it is an
+  executable AArch64 ELF and so is its loader (a `#!` script runs; a
+  shell that starts and then fails passes), which upstream may want to
+  review on its own. Prompt
   228 to 176 ms.
 - **Network and qemu-user formats in `kwbox`** (`kwbox net background`,
   `net wait`, `rc` registering the formats): Alpine's DHCP runs in a

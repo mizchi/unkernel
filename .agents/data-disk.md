@@ -40,7 +40,7 @@ template if missing).
 - **Safe mode** is deterministic and for one boot: before the switch the
   merged root is checked (its `/bin/sh` runs under `chroot`, or, when
   the upper has nothing that could change it, is only checked without
-  running: executable, and so is its ELF loader or `#!` interpreter; that
+  running: an executable ELF, and so is its loader (a `#!` script runs); that
   upper has no `bin`, `sbin`, `lib`, `usr/bin`, `usr/sbin`, `usr/lib`,
   `usr/local`, `etc/inittab`, loader paths or preload, and no whiteout or
   link at `usr` or `etc`; the new tmpfs upper of a boot without a data
