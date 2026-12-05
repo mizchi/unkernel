@@ -1,3 +1,37 @@
+## Changes in the mizchi fork
+
+This list tracks changes on `mizchi/unkernel`'s `main` that are still pending
+upstream. Remove an entry once its change lands on
+[`pithings/unkernel`'s `main`](https://github.com/pithings/unkernel/tree/main).
+`main` is upstream's `main` with these changes on top, the open upstream
+PRs first. [TODO.md](TODO.md) tracks what to propose next, and
+[.agents/boot.md](.agents/boot.md) the boot-time changes and their measurements.
+
+### Boot and kernel bundles
+
+- Start the threads of the later CPUs with the first. [Upstream PR #222](https://github.com/pithings/unkernel/pull/222)
+- Bring the other CPUs up after boot. [Upstream PR #223](https://github.com/pithings/unkernel/pull/223)
+- Extract a bare Wasm kernel from a bundle for deployments that supply their own initramfs. [Extraction guide](kernel/README.md#extract-the-kernel-for-a-custom-initramfs)
+- The base initramfs's `/init`, rc, welcome and network setup, and Debian's PID 1, in C (`kwbox`) instead of shell scripts.
+- Initialise struct pages after boot (`LAZY_MEMMAP`) and queue devtmpfs nodes until init runs.
+- Link the kernel with wasm-ld `--zero-filled-memory`, so its start does not clear the bss.
+- Start the kernel's download and compile with the page; keep the compiled code and the camera probe between visits.
+- Boot benchmarks for Node and the page (`test/boot-bench.ts`, `web/test/boot-bench.mjs`).
+
+### WebAssembly SIMD in the SDK
+
+- Convert PCM samples and detect silence in one pass. [Upstream PR #190](https://github.com/pithings/unkernel/pull/190)
+
+### Emulator and kernel
+
+- Coalesce AArch64 JIT data-TLB checks within a block per base register. [Upstream PR #36](https://github.com/pithings/unkernel/pull/36)
+- Park the kernel's PSI polling thread so guests can be snapshotted with a pressure trigger active. [Upstream PR #198](https://github.com/pithings/unkernel/pull/198)
+- Skip redundant validation of AArch64 bitfield immediates.
+- Omit AArch64 JIT register loads when the register is overwritten before its first read.
+- Add opt-in batching for anonymous write faults in the single-CPU Wasm kernel.
+
+---
+
 <h1 align="center"><img alt="unkernel" src="assets/logo-wordmark.svg" width="400"></h1>
 
 **A real Linux kernel, compiled to WebAssembly. It boots to a shell in less than a second.**
