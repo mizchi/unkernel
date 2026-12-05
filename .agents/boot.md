@@ -22,13 +22,13 @@ and HTTP caches): 506 ms from the page's start to the prompt with the
 CPUs brought up in `smp_init()`, 414 ms now; one CPU 403 ms.
 
 Debian on this fork's kernel, Node, cold, one CPU, prompt (median of 9,
-the image as upstream builds it against this one; with `--net` the DHCP
-lease too):
+the two images interleaved, 2026-12-05; the image as upstream builds it
+against this one; with `--net` the DHCP lease too):
 
 | | no network | `--net` |
 | --- | ---: | ---: |
-| upstream's image | 297 ms | 332 ms |
-| this fork's image | 237 ms | 264 ms |
+| upstream's image | 326 ms | 361 ms |
+| this fork's image | 269 ms | 326 ms |
 
 ## Suited to upstream
 
@@ -38,8 +38,10 @@ Each is self-contained, keeps behaviour, and helps there as here.
   kernel's link): the kernel's memory is imported and always new, so the
   start function no longer clears bss with a 9.75 MB `memory.fill`.
   Upstream already carries patches to wasm-ld; an LLVM upstream proposal
-  would need a case beyond this one. Part of "Run /init" 107 to 71 ms
-  together with the lazy memmap (below).
+  would need a case beyond this one. The start function (instantiate)
+  9.7 to 4.5 ms; a whole boot shows no difference beyond its noise
+  (upstream's kernel, Node, cold, 2026-12-05): the "Run /init" 107 to
+  71 ms with it and the lazy memmap (below) is the lazy memmap's.
 - **The base's `/init` in C** (`kwbox`, `guest/src/kwboot.c`), and the kw
   layer's `rc`, `welcome` and the label lookup: busybox scripts cost about
   20 forks and execs under kwemu for `/init` alone. Same sequence,
