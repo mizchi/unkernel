@@ -32,11 +32,12 @@ The host side: js.md, CPU threads.
   `cpu_device_up()`, which needs no `HOTPLUG_CPU`. Shorter idles are boot
   waiting for the host: in a browser the disk's reads are asynchronous,
   and with the first idle as the trigger the CPUs came up in the middle of
-  Alpine's boot. A CPU's thread takes tens of milliseconds to start, and
-  each CPU's kwemu has its own decoded and compiled code, so boot's short
-  programs ran colder spread over several CPUs: Alpine's prompt on 4 CPUs
-  came 0.53 s after the kernel's start with the bring-up in `smp_init()`,
-  0.26 s after (one CPU: 0.24 s; Node, cold, median of 9, 2026-12-05). A
+  Alpine's boot. Each CPU's kwemu has its own decoded and compiled code,
+  so boot's short programs ran colder spread over several CPUs, even with
+  the threads started early (js.md, CPU threads): Alpine's prompt on 4
+  CPUs came about 0.43 s after the kernel's start with the bring-up in
+  `smp_init()`, 0.24 s after (one CPU: 0.24 s; Node, cold, median of 9,
+  2026-12-05). A
   console shell right at the prompt may still see one CPU; `kwtty serve`
   listens only once every present CPU is online and active (`nproc` counts
   the affinity mask, and a CPU is online before it is active), so `exec()`
