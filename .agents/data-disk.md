@@ -38,11 +38,13 @@ template if missing).
   `upper=data|tmpfs|none`, `why=`, `state=`, `dev=`, `fstype=`) for
   `kw-overlay`, `data-stop` and the page.
 - **Safe mode** is deterministic and for one boot: before the switch the
-  merged root is checked (its `/bin/sh` runs under `chroot`, or only
-  exists when the upper has nothing that could change it: no `bin`,
-  `sbin`, `lib`, `usr/bin`, `usr/sbin`, `usr/lib`, `usr/local`,
-  `etc/inittab`, loader paths or preload, and no whiteout of `usr` or
-  `etc`; its init,
+  merged root is checked (its `/bin/sh` runs under `chroot`, or, when
+  the upper has nothing that could change it, is only checked without
+  running: executable, and so is its ELF loader or `#!` interpreter; that
+  upper has no `bin`, `sbin`, `lib`, `usr/bin`, `usr/sbin`, `usr/lib`,
+  `usr/local`, `etc/inittab`, loader paths or preload, and no whiteout or
+  link at `usr` or `etc`; the new tmpfs upper of a boot without a data
+  disk has nothing; its init,
   `/usr/local/sbin/kw-init` or else `/sbin/init`, is executable and does
   not run `/usr/bin/kwtty`: an inittab or kw-init changed before kwbox,
   kernel/guest.md, Guest tools). If that fails, or the overlay does not mount, this boot
