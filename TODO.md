@@ -42,20 +42,18 @@ mizchi/unkernel#4 (item 1) and mizchi/unkernel#5 (item 4).
      started afresh, `nproc` 4.
    - [x] Pushed (`up/cpu-threads`).
    - [x] Reference PR: mizchi/unkernel#4.
-   - [ ] Open the PR on pithings/unkernel (from another machine).
+   - [x] Open the PR on pithings/unkernel ([#222](https://github.com/pithings/unkernel/pull/222)).
 2. **wasm-ld `--zero-filled-memory`** (`up/zero-filled-memory`: LLVM
    patch 0004, the `arch/wasm/Makefile` line, `build_toolchain`'s
    per-patch apply and the toolchain stamp). On its own the start function
    (instantiate) goes from 9.7 to 4.5 ms; a whole boot shows no
    difference beyond noise ("Run /init" 77 vs 79 ms, prompt 238 vs 237
-   ms). The earlier 107 to 71 ms was LAZY_MEMMAP's. Small; propose it as
-   a cheap cleanup, or measure in a browser first (page commit of 10 MB).
-   - [ ] Decide whether to propose it.
-3. **Busybox pin** (`up/busybox-pin`): upstream's base build fails, its
-   `busybox-static-1.37.0-r31.apk` is gone from Alpine's mirror (404);
-   r32 as this fork has.
+   ms). The earlier 107 to 71 ms was LAZY_MEMMAP's.
+   - [x] Defer the PR pending browser boot measurements.
+3. **Busybox pin** (`up/busybox-pin`): the pinned r31 package had returned
+   404, but it downloaded and matched the pinned SHA-256 on 2026-12-05.
    - [x] Pushed (`up/busybox-pin`).
-   - [ ] Open the PR (independent of the rest).
+   - [x] Keep the current pin while the package is available.
 4. **The other CPUs come up after boot** (`up/deferred-smp`: arch/wasm
    `smp.c`, `smp.h`, `irq.c` `kw_idle()`, `park.c`; `kwtty serve` waits
    for every CPU online and active; tests wait for `nproc`). Separate from
@@ -64,10 +62,10 @@ mizchi/unkernel#4 (item 1) and mizchi/unkernel#5 (item 4).
      pass; `exec("nproc")` gives 4, `maxcpus=2` 2, `maxcpus=16` 4.
    - [x] Pushed (`up/deferred-smp`).
    - [x] Reference PR: mizchi/unkernel#5.
-   - [ ] Open the PR on pithings/unkernel after item 1, its table naming
-     item 1's number; its description asks whether
-     this should be the default or opt-in (a console prompt may see one
-     CPU for a moment).
+   - [x] Open the PR on pithings/unkernel ([#223](https://github.com/pithings/unkernel/pull/223)).
+     Its table links to #222, and its description asks whether this
+     should be the default or opt-in (a console prompt may see one CPU
+     for a moment).
 
 ### Later
 
