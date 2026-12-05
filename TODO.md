@@ -7,60 +7,64 @@ among those upstream can take as they are. `.agents/boot.md` has the
 measurements and which changes stay this fork's own. Each one is cut on
 `upstream/main` and measured there on its own before it is proposed.
 
-Node, cold, median of 9, 2026-12-04 (`test/boot-bench.ts --fresh`).
+Times are `test/boot-bench.ts --fresh` (Node, cold); those under Later
+are this fork's (2026-12-04).
 
 ### In preparation
 
-1. **CPU threads started together** (JS only; `js/core/kernel.ts`
-   `startCpu()`, `js/core/cpu.ts` `CpuInit.go`). The first
-   `wasm_cpu_start` starts the later CPUs' threads too; they instantiate
-   the module and wait on `go`, so a bring-up waits for one thread's start
-   instead of one per CPU. With 3 further CPUs, bring-up went from 244 to
-   about 100 ms. This helps with or without item 4.
-   - [ ] Cut it from `dc89003`, plus the standby-failure handling (a thread
-     that fails while it waits is dropped and its CPU started afresh; it
-     claims its `go` word so CPU 0 is not stopped).
-   - [ ] Measure `--cpus 4` on upstream's kernel: prompt and bring-up.
-   - [ ] Test: a failure while waiting (no JSPI, flag check) does not end
-     the session.
-2. **wasm-ld `--zero-filled-memory`** (`kernel/patches/llvm/0004-*`; the
-   kernel's link takes it through `ld-option`). The kernel's memory is
-   imported and always new, so the start function no longer clears bss
-   with a 9.75 MB `memory.fill`. Together with LAZY_MEMMAP, "Run /init"
-   went from 107 to 71 ms; it has not been measured on its own.
-   - [ ] Cut the LLVM patch, the `arch/wasm/Makefile` line,
-     `build_toolchain`'s per-patch apply and the `.llvm-patches` stamp (a
-     kernel build rebuilds a toolchain built without it).
-   - [ ] Measure on its own: upstream's kernel with and without the option.
-   - [ ] Write down why it is safe: the memory is never reused, a restored
-     snapshot writes the whole memory, and the SMP kernel's other CPUs do
-     not run the start function's data initialisation (`initFlag`).
-4. **The other CPUs come up after boot** (arch/wasm `smp.c`, `irq.c`,
-   `park.c`; `kwtty serve` waits for them). `smp_init()` brings up CPU 0
-   only; the first idle of 20 ms or more once init runs (or any idle a
-   second later) queues the bring-up; kwparkd finishes it before a park;
-   `kw.smp=boot` keeps the old way. With 4 CPUs, the prompt went from 529
-   to about 210 ms, with item 1. This changes behaviour, so open an issue
-   first.
-   - [ ] Open an issue: the semantics (a console prompt may see one CPU
-     for a moment; `exec()` sees all of them), `kw.smp=boot`, and the
-     numbers.
-   - [ ] Separate it from LAZY_MEMMAP in `kw_idle()` (both run in the
-     idle loop) and from the fork's other kernel fixups.
-   - [ ] `kwtty serve`: wait until every CPU is online and active
-     (`nproc` counts the affinity mask), except with `nosmp`,
-     `kw.smp=boot` or a `maxcpus=` other than NR_CPUS.
-   - [ ] Measure with item 1 and without it.
+Measured on upstream's own kernel and Alpine image (upstream/main
+5d0e62f), Node, cold, median of 9, 2026-12-05. Branches are local in
+this session (`up/*`), not pushed yet.
+
+| Alpine, 4 CPUs | "Run /init" | prompt |
+| --- | ---: | ---: |
+| upstream | 289 ms | 527 ms |
+| 1 only | 187 ms | 416 ms |
+| 4 only | 87 ms | 263 ms |
+| 1 and 4 | 87 ms | 243 ms |
+| upstream, one CPU | 77 ms | 238 ms |
+
+1. **CPU threads started together** (`up/cpu-threads`, JS only;
+   `js/core/kernel.ts` `startCpu()`, `js/core/cpu.ts` `CpuInit.go`). The
+   first `wasm_cpu_start` starts the later CPUs' threads too; they
+   instantiate the module and wait on `go`. A thread that fails while it
+   waits claims its word (no stop of CPU 0) and its CPU is started afresh.
+   - [x] Cut on upstream/main, with the standby-failure handling.
+   - [x] Measured (table above); typecheck, the SMP tests of
+     `test/api.test.ts` (11 pass).
+   - [x] Failure while waiting, injected for CPU 2: logged, the CPU
+     started afresh, `nproc` 4.
+   - [ ] Push and open the PR.
+2. **wasm-ld `--zero-filled-memory`** (`up/zero-filled-memory`: LLVM
+   patch 0004, the `arch/wasm/Makefile` line, `build_toolchain`'s
+   per-patch apply and the toolchain stamp). On its own the start function
+   (instantiate) goes from 9.7 to 4.5 ms; a whole boot shows no
+   difference beyond noise ("Run /init" 77 vs 79 ms, prompt 238 vs 237
+   ms). The earlier 107 to 71 ms was LAZY_MEMMAP's. Small; propose it as
+   a cheap cleanup, or measure in a browser first (page commit of 10 MB).
+   - [ ] Decide whether to propose it.
+3. **Busybox pin** (`up/busybox-pin`): upstream's base build fails, its
+   `busybox-static-1.37.0-r31.apk` is gone from Alpine's mirror (404);
+   r32 as this fork has.
+   - [ ] Push and open the PR (independent of the rest).
+4. **The other CPUs come up after boot** (`up/deferred-smp`: arch/wasm
+   `smp.c`, `smp.h`, `irq.c` `kw_idle()`, `park.c`; `kwtty serve` waits
+   for every CPU online and active; tests wait for `nproc`). Separate from
+   LAZY_MEMMAP. `kw.smp=boot` keeps the old way.
+   - [x] Cut on upstream/main and measured (table above); the SMP tests
+     pass; `exec("nproc")` gives 4, `maxcpus=2` 2, `maxcpus=16` 4.
+   - [ ] Open an issue first (behaviour change: a console prompt may see
+     one CPU for a moment), then the PR.
 
 ### Later
 
-3. **Base `/init` in C** (`kwbox`, `guest/src/kwboot.c`). The prompt went
+5. **Base `/init` in C** (`kwbox`, `guest/src/kwboot.c`). The prompt went
    from 228 to 176 ms. Needs upstream's `kw.aslr` ported, and a rebase.
-5. **Debian's PID 1 in C, and its login shell without programs**. The
-   prompt went from 297 to 237 ms. Depends on item 3.
-6. **The page starts the kernel's load with the page** (`KW.earlyKernel`,
+6. **Debian's PID 1 in C, and its login shell without programs**. The
+   prompt went from 297 to 237 ms. Depends on item 5.
+7. **The page starts the kernel's load with the page** (`KW.earlyKernel`,
    `compileStreaming`). This overlaps upstream's later changes to
    `js/core/load.ts`; rebase it first.
-7. **LAZY_MEMMAP**: a new mm option, so discuss it first. Boot no longer
+8. **LAZY_MEMMAP**: a new mm option, so discuss it first. Boot no longer
    grows with memory (about 17 ms per GiB).
-8. **devtmpfs nodes queued until init**: 7 ms. Low priority.
+9. **devtmpfs nodes queued until init**: 7 ms. Low priority.
