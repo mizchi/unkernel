@@ -24,9 +24,11 @@
   git -C vendor/src/llvm22 format-patch -N -o "$PWD/kernel/patches/llvm" llvmorg-22.1.8..HEAD
   ```
 
-  build.sh decides whether the patches are already applied by looking for
-  "linker scripts" in the log after the pinned commit, so keep the subject
-  of patch 0001.
+  build.sh applies each patch whose subject's first line is not in the
+  log after the pinned commit, so keep the subjects. It stamps the
+  toolchain with the patches' checksum (`vendor/toolchain/.llvm-patches`):
+  a kernel build rebuilds a toolchain whose patches changed, since the
+  kernel's link takes a missing option silently (`ld-option`).
 - Kbuild runs everything through `kernel/tools/fake-llvm/llvm-wrapper.py`.
 
 ## Binaryen
