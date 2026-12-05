@@ -361,7 +361,7 @@ policy="$stage/usr/sbin/policy-rc.d"
 # upstream fails the build. On the console's and kwtty's terminal
 # (xterm-256color) its LS_COLORS comes from /usr/lib/kw-dircolors.sh, the
 # image's dircolors -b for that terminal at build time, instead of running
-# dircolors (about 10 ms a shell).
+# dircolors in each shell.
 grep -q '^input:' "$stage/etc/group" || {
 	! awk -F: '$3 == 101 { f = 1 } END { exit !f }' "$stage/etc/group" ||
 		{ echo "debian: gid 101 is taken: pick another for the input group" >&2; exit 1; }
@@ -386,8 +386,9 @@ open(f, "w").write("\n".join(lines))
 EOF
 # /etc/profile, which every login shell reads: bash's EUID instead of a
 # fork of id, and a glob instead of run-parts for /etc/profile.d (the same
-# files where their names are plain). Each program costs about 10 ms under
-# kwemu, on the way to the console's prompt.
+# files where their names are plain). Each program costs a few ms under
+# kwemu, on the way to the console's prompt: with these three a login shell
+# takes about 27 ms instead of 34.
 python3 -I - "$stage/etc/profile" <<'EOF'
 import sys
 f = sys.argv[1]
