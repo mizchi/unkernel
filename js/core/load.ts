@@ -328,7 +328,8 @@ export async function loadKernelModule(src: KernelSource, opts: LoadOptions = {}
 	// optimised code instead of compiling again. A Response built here (to
 	// count progress or to gunzip) is never cached. A clone counts the
 	// progress and tells gzip apart by its first bytes.
-	if (isLocation(src) && /^application\/wasm\b/i.test(r.headers.get("content-type") ?? "")) {
+	// Exactly application/wasm: compileStreaming refuses parameters (a charset), which gunzipBody's headers drop.
+	if (isLocation(src) && (r.headers.get("content-type") ?? "").trim().toLowerCase() === "application/wasm") {
 		const native = await compileNative(r, url, { ...opts, what: "kernel" });
 		if (native.module) return native.module;
 		r = native.rest!;
