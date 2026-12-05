@@ -42,13 +42,24 @@ const opt = (name: string, dflt?: string) => {
 	return i >= 0 ? argv[i + 1] : dflt;
 };
 const flag = (name: string) => argv.includes(`--${name}`);
+/** A positive integer option: its default when absent, an error when its operand is missing or not one. */
+const intOpt = (name: string, dflt: number) => {
+	const v = opt(name);
+	if (v === undefined && !flag(name)) return dflt;
+	const x = Number(v);
+	if (!Number.isInteger(x) || x < 1) {
+		console.error(`boot-bench: --${name} needs a positive integer, not ${v ?? "nothing"}`);
+		process.exit(2);
+	}
+	return x;
+};
 
 const kernelPaths = opt("kernel", path.join(root, "vendor/build/bundle/unkernel.wasm"))!.split(",");
 const distroOpts = opt("distro", path.join(root, "vendor/build/distro/alpine.erofs"))!.split(",");
-const runs = Number(opt("runs", "5"));
-const memoryMiB = Number(opt("mem", "2048"));
+const runs = intOpt("runs", 5);
+const memoryMiB = intOpt("mem", 2048);
 const append = opt("append", "");
-const cpus = Number(opt("cpus", "1"));
+const cpus = intOpt("cpus", 1);
 const jit = !flag("no-jit");
 const net = flag("net");
 const log = flag("log");
@@ -74,6 +85,7 @@ async function boot(bytes: Uint8Array<ArrayBuffer>, distro: string | undefined):
 	const r: Run = { compile, firstOut: NaN, kinit: NaN, init: NaN, prompt: NaN, exit: NaN };
 	let out = "";
 	let prompted = false;
+	const dec = new TextDecoder();
 	const vm = await createKernel({
 		kernel: module,
 		distro,
@@ -86,7 +98,7 @@ async function boot(bytes: Uint8Array<ArrayBuffer>, distro: string | undefined):
 	});
 	vm.onOutput((b: Uint8Array) => {
 		const now = performance.now() - start;
-		const s = new TextDecoder().decode(b);
+		const s = dec.decode(b, { stream: true });
 		if (log) process.stderr.write(s);
 		if (Number.isNaN(r.firstOut)) r.firstOut = now;
 		out += s;
@@ -110,6 +122,10 @@ async function boot(bytes: Uint8Array<ArrayBuffer>, distro: string | undefined):
 	const timer = setTimeout(() => vm.stop?.(), 60000);
 	await vm.exited;
 	clearTimeout(timer);
+	if (!prompted) {
+		console.error("boot-bench: the guest stopped without a prompt");
+		process.exit(2);
+	}
 	r.exit = performance.now() - start;
 	return r;
 }
@@ -121,7 +137,9 @@ function bootFresh(k: string, d: string): Run {
 	if (!jit) args.push("--no-jit");
 	if (net) args.push("--net");
 	const out = execFileSync(process.execPath, [...process.execArgv, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
-	return JSON.parse(out.trim().split("\n").pop()!).variants[0].results[0];
+	const r: Record<string, number | null> = JSON.parse(out.trim().split("\n").pop()!).variants[0].results[0];
+	// JSON has no NaN (a milestone not seen, e.g. no timestamps): null back to NaN.
+	return Object.fromEntries(Object.entries(r).map(([k, x]) => [k, x ?? NaN])) as Run;
 }
 
 for (let i = 0; i < runs; i++) {
@@ -137,7 +155,9 @@ for (let i = 0; i < runs; i++) {
 const keys = ["compile", "firstOut", "kinit", "init", "prompt", "exit"] as const;
 const med = (results: Run[], k: keyof Run) => {
 	const v = results.map((r) => r[k]).filter((x) => !Number.isNaN(x)).sort((a, b) => a - b);
-	return v[Math.floor(v.length / 2)] ?? NaN;
+	if (!v.length) return NaN;
+	const m = v.length >> 1;
+	return v.length % 2 ? v[m]! : (v[m - 1]! + v[m]!) / 2;
 };
 const summaries = variants.map((v) => ({ name: v.name, size: v.bytes.length, summary: Object.fromEntries(keys.map((k) => [k, Number(med(v.results, k).toFixed(1))])), results: v.results }));
 if (flag("json")) console.log(JSON.stringify({ runs, variants: summaries }));

@@ -165,9 +165,15 @@ build_toolchain() {
 		fi
 		mv "$src.tmp" "$src"
 	fi
-	if ! git -C "$src" log --oneline "$LLVM_COMMIT..HEAD" | grep -q "linker scripts"; then
-		git_am "$src" "$root"/kernel/patches/llvm/*.patch
-	fi
+	# Each patch the checkout lacks (by its subject's first line), in order:
+	# a checkout from before a new patch gets it, local commits stay.
+	local p s have missing=()
+	have=$(git -C "$src" log --format=%s "$LLVM_COMMIT..HEAD")
+	for p in "$root"/kernel/patches/llvm/*.patch; do
+		s=$(sed -n 's/^Subject: \(\[PATCH[^]]*\] \)\{0,1\}//p' "$p" | head -1)
+		grep -qF -- "$s" <<< "$have" || missing+=("$p")
+	done
+	[ ${#missing[@]} = 0 ] || git_am "$src" "${missing[@]}"
 	if [ ! -f "$out/build.ninja" ]; then
 		cmake -G Ninja -S "$src/llvm" -B "$out" -DCMAKE_BUILD_TYPE=Release \
 			-DLLVM_ENABLE_PROJECTS=lld -DLLVM_TARGETS_TO_BUILD=WebAssembly \
