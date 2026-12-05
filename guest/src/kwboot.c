@@ -29,6 +29,7 @@
  */
 #define _GNU_SOURCE
 #include <dirent.h>
+#include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <ftw.h>
@@ -749,10 +750,68 @@ static int in_root(const char *script)
 }
 
 /*
+ * Whether /bin/sh in the root at /mnt could start, without running it: in
+ * a chrooted child, it is executable, and so is its ELF program
+ * interpreter (the dynamic loader) or its #! interpreter. A shell that
+ * starts and then fails passes; check() runs it when an upper could have
+ * changed it.
+ */
+static int sh_static(void)
+{
+	pid_t pid = fork();
+	int st;
+
+	if (pid < 0)
+		return 0;
+	if (!pid) {
+		char buf[4096], *nl;
+		ssize_t n;
+		int fd;
+
+		if (chroot("/mnt") < 0 || chdir("/") < 0 || access("/bin/sh", X_OK) < 0 ||
+		    (fd = open("/bin/sh", O_RDONLY | O_CLOEXEC)) < 0)
+			_exit(1);
+		n = pread(fd, buf, sizeof(buf) - 1, 0);
+		if (n >= 2 && buf[0] == '#' && buf[1] == '!') {
+			buf[n] = 0;
+			for (nl = buf + 2; *nl == ' ' || *nl == '\t'; nl++)
+				;
+			nl[strcspn(nl, " \t\n")] = 0;
+			_exit(access(nl, X_OK) == 0 ? 0 : 1);
+		}
+		if (n >= (ssize_t)sizeof(Elf64_Ehdr) && !memcmp(buf, ELFMAG, SELFMAG) && buf[EI_CLASS] == ELFCLASS64) {
+			Elf64_Ehdr *e = (Elf64_Ehdr *)buf;
+
+			for (int i = 0; i < e->e_phnum; i++) {
+				Elf64_Phdr ph;
+				char interp[256];
+
+				if (pread(fd, &ph, sizeof(ph), e->e_phoff + (off_t)i * e->e_phentsize) != sizeof(ph))
+					_exit(1);
+				if (ph.p_type != PT_INTERP)
+					continue;
+				if (ph.p_filesz == 0 || ph.p_filesz >= sizeof(interp) ||
+				    pread(fd, interp, ph.p_filesz, ph.p_offset) != (ssize_t)ph.p_filesz)
+					_exit(1);
+				interp[ph.p_filesz] = 0;
+				_exit(access(interp, X_OK) == 0 ? 0 : 1);
+			}
+			_exit(0);	/* static */
+		}
+		_exit(1);
+	}
+	while (waitpid(pid, &st, 0) < 0)
+		if (errno != EINTR)
+			return 0;
+	return WIFEXITED(st) && WEXITSTATUS(st) == 0;
+}
+
+/*
  * Whether the merged root at /mnt can boot: its init is executable (and is
  * not one from before kwbox) and its /bin/sh runs, which is not run when
- * the upper @u (NULL: none) has nothing that could change it. b.bad says
- * why not.
+ * the upper @u (NULL: none) has nothing that could change it: then
+ * sh_static() stands in for it (the image's own shell, never run). b.bad
+ * says why not.
  */
 static int check(const char *u)
 {
@@ -764,11 +823,12 @@ static int check(const char *u)
 
 	b.bad[0] = 0;
 	if (u) {
+		/* A whiteout, or a link that points the paths below elsewhere. */
 		snprintf(p, sizeof(p), "%s/usr", u);
-		if (is_chr(p))
+		if (is_chr(p) || is_link(p))
 			u = NULL;
 		snprintf(p, sizeof(p), "%s/etc", u ? u : "");
-		if (u && is_chr(p))
+		if (u && (is_chr(p) || is_link(p)))
 			u = NULL;
 		for (const char *const *q = paths; u && *q; q++) {
 			snprintf(p, sizeof(p), "%s/%s", u, *q);
@@ -776,7 +836,7 @@ static int check(const char *u)
 				u = NULL;
 		}
 	}
-	if ((u && exists("/mnt/bin/sh") && (access("/mnt/usr/local/sbin/kw-init", X_OK) == 0 || access("/mnt/sbin/init", X_OK) == 0)) ||
+	if ((u && (access("/mnt/usr/local/sbin/kw-init", X_OK) == 0 || access("/mnt/sbin/init", X_OK) == 0) && sh_static()) ||
 	    in_root("[ -x /usr/local/sbin/kw-init ] || [ -x /sbin/init ]")) {
 		if (!kwtty_in((const char *const[]){ "/mnt/usr/local/sbin/kw-init", "/mnt/etc/inittab", NULL }))
 			return 1;
