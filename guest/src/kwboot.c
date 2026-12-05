@@ -751,10 +751,11 @@ static int in_root(const char *script)
 
 /*
  * Whether /bin/sh in the root at /mnt could start, without running it: in
- * a chrooted child, it is executable, and so is its ELF program
- * interpreter (the dynamic loader) or its #! interpreter. A shell that
- * starts and then fails passes; check() runs it when an upper could have
- * changed it.
+ * a chrooted child, it is an AArch64 ELF executable, and so is its
+ * program interpreter (the dynamic loader). A #! script is not checked
+ * here (its interpreter has a loader too): check() runs it, as it runs
+ * the shell when an upper could have changed it. A shell that starts and
+ * then fails passes.
  */
 static int sh_static(void)
 {
@@ -764,24 +765,21 @@ static int sh_static(void)
 	if (pid < 0)
 		return 0;
 	if (!pid) {
-		char buf[4096], *nl;
+		char buf[4096];
 		ssize_t n;
 		int fd;
 
 		if (chroot("/mnt") < 0 || chdir("/") < 0 || access("/bin/sh", X_OK) < 0 ||
 		    (fd = open("/bin/sh", O_RDONLY | O_CLOEXEC)) < 0)
 			_exit(1);
-		n = pread(fd, buf, sizeof(buf) - 1, 0);
-		if (n >= 2 && buf[0] == '#' && buf[1] == '!') {
-			buf[n] = 0;
-			for (nl = buf + 2; *nl == ' ' || *nl == '\t'; nl++)
-				;
-			nl[strcspn(nl, " \t\n")] = 0;
-			_exit(access(nl, X_OK) == 0 ? 0 : 1);
-		}
+		n = pread(fd, buf, sizeof(buf), 0);
 		if (n >= (ssize_t)sizeof(Elf64_Ehdr) && !memcmp(buf, ELFMAG, SELFMAG) && buf[EI_CLASS] == ELFCLASS64) {
 			Elf64_Ehdr *e = (Elf64_Ehdr *)buf;
 
+			/* Not one the kernel loads: let in_root() find out. */
+			if ((e->e_type != ET_EXEC && e->e_type != ET_DYN) || e->e_machine != EM_AARCH64 ||
+			    e->e_phentsize != sizeof(Elf64_Phdr) || e->e_phnum == 0)
+				_exit(1);
 			for (int i = 0; i < e->e_phnum; i++) {
 				Elf64_Phdr ph;
 				char interp[256];

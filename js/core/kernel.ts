@@ -461,6 +461,8 @@ export class Kernel {
 	 * instantiated, each waiting on its CpuInit.go.
 	 */
 	standby = new Map<number, { ep: CpuEndpoint; jitMirror: Float64Array; go: Int32Array }>();
+	/** Standby threads dropped after they failed: their later messages are ignored. */
+	abandoned = new WeakSet<CpuEndpoint>();
 	/** With more than one CPU: the console ring every CPU writes (console-ring.ts). */
 	conRing: ConsoleRing | null = null;
 	/** What a full ring makes a CPU do: "wait" when another thread reads it, else this host reads it. */
@@ -671,12 +673,18 @@ export class Kernel {
 				if (started) this.standby.set(c, { ...started, go });
 			}
 		}
-		const waiting = this.standby.get(cpu);
+		let waiting = this.standby.get(cpu);
 		if (waiting) {
 			this.standby.delete(cpu);
 			new BigInt64Array(waiting.go.buffer)[1] = idle;
-			Atomics.store(waiting.go, 0, 1);
-			Atomics.notify(waiting.go, 0);
+			// 2: the thread failed while it waited (cpu.ts), its message maybe still on its way.
+			if (Atomics.compareExchange(waiting.go, 0, 0, 1) === 0) Atomics.notify(waiting.go, 0);
+			else {
+				this.abandoned.add(waiting.ep);
+				waiting.ep.terminate();
+				this.log(`[host] the waiting thread of CPU ${cpu} failed; starting it afresh`);
+				waiting = undefined;
+			}
 		}
 		const started = waiting ?? this.spawnCpuThread(cpu, idle, undefined, true);
 		if (!started) return -ENOSYS;
@@ -709,8 +717,10 @@ export class Kernel {
 		// A thread still waiting for its turn (the kernel may never ask for its
 		// CPU: maxcpus=) is dropped when it fails, and its CPU starts afresh at its turn.
 		const dropped = (msg: string) => {
+			if (this.abandoned.has(ep)) return true;
 			if (this.standby.get(cpu)?.ep !== ep) return false;
 			this.standby.delete(cpu);
+			this.abandoned.add(ep);
 			ep.terminate();
 			this.log(`[host] the waiting thread of CPU ${cpu} failed: ${msg}`);
 			return true;

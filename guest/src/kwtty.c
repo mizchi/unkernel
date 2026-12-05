@@ -130,6 +130,7 @@
 #include <poll.h>
 #include <pty.h>
 #include <pwd.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -252,27 +253,54 @@ static void read_line(const char *path, char *buf, size_t size)
 	buf[n > 0 ? n : 0] = 0;
 }
 
+/* The CPUs in a list such as "0-3,5". */
+static int cpu_count(const char *s)
+{
+	int n = 0;
+	char *e;
+
+	while (*s >= '0' && *s <= '9') {
+		long a = strtol(s, &e, 10), z = a;
+
+		if (*e == '-')
+			z = strtol(e + 1, &e, 10);
+		n += z - a + 1;
+		if (*e != ',')
+			break;
+		s = e + 1;
+	}
+	return n;
+}
+
 /*
  * An SMP kernel brings its other CPUs up once boot is done, when CPU 0
  * first idles (arch/wasm smp.c): serve once they are online, so that a
  * program the host starts right after boot sees every CPU (nproc). At
- * most 10 s; the host retries its connection meanwhile. Not with
- * maxcpus=, nosmp or kw.smp=boot: the kernel brought up what it will
- * before init then, and the CPUs above maxcpus= stay offline.
+ * most 10 s; the host retries its connection meanwhile. Not with nosmp,
+ * kw.smp=boot or a maxcpus= other than NR_CPUS (which the kernel takes
+ * as none): the kernel brought up what it will before init then, and
+ * the CPUs above maxcpus= stay offline.
  */
 static void wait_cpus(void)
 {
 	int64_t end = now_ms() + 10000;
-	char present[64], online[64], cmdline[4096], *t;
+	char present[64], online[64], cmdline[4096], max[16], *t;
+	cpu_set_t set;
+	long nr;
 
+	read_line("/sys/devices/system/cpu/kernel_max", max, sizeof(max));
+	nr = strtol(max, NULL, 10) + 1;
 	read_line("/proc/cmdline", cmdline, sizeof(cmdline));
 	for (t = strtok(cmdline, " \n"); t; t = strtok(NULL, " \n"))
-		if (!strncmp(t, "maxcpus=", 8) || !strcmp(t, "nosmp") || !strcmp(t, "kw.smp=boot"))
+		if ((!strncmp(t, "maxcpus=", 8) && strtol(t + 8, NULL, 0) != nr) || !strcmp(t, "nosmp") ||
+		    !strcmp(t, "kw.smp=boot"))
 			return;
 	for (;;) {
 		read_line("/sys/devices/system/cpu/present", present, sizeof(present));
 		read_line("/sys/devices/system/cpu/online", online, sizeof(online));
-		if (!strcmp(present, online) || now_ms() > end)
+		/* And active (a CPU is online first): nproc counts the affinity mask. */
+		if ((!strcmp(present, online) && sched_getaffinity(0, sizeof(set), &set) == 0 &&
+		     CPU_COUNT(&set) >= cpu_count(online)) || now_ms() > end)
 			return;
 		/* Longer than the idle that brings them up (kw.smp, 20 ms). */
 		usleep(25000);
