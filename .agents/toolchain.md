@@ -26,7 +26,7 @@
 
   build.sh applies each patch whose subject's first line is not in the
   log after the pinned commit, so keep the subjects. It stamps the
-  toolchain with the patches' checksum (`vendor/toolchain/.llvm-patches`):
+  toolchain with the patches' checksum (`vendor/toolchain/bin/.llvm-patches`):
   a kernel build rebuilds a toolchain whose patches changed, since the
   kernel's link takes a missing option silently (`ld-option`).
 - Kbuild runs everything through `kernel/tools/fake-llvm/llvm-wrapper.py`.
