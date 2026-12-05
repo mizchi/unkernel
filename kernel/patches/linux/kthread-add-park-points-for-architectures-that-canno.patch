@@ -67,7 +67,7 @@ diff --git a/drivers/base/devtmpfs.c b/drivers/base/devtmpfs.c
  #include <linux/init_syscalls.h>
  #include <uapi/linux/mount.h>
  #include "base.h"
-@@ -437,9 +438,12 @@ static int handle(const char *name, umode_t mode, kuid_t uid, kgid_t gid,
+@@ -484,9 +485,12 @@ static int handle(const char *name, umode_t mode, kuid_t uid, kgid_t gid,
  		return handle_remove(name, dev);
  }
  
@@ -80,7 +80,7 @@ diff --git a/drivers/base/devtmpfs.c b/drivers/base/devtmpfs.c
  		spin_lock(&req_lock);
  		while (requests) {
  			struct req *req = requests;
-@@ -482,6 +486,12 @@ static noinline int __init devtmpfs_setup(void *p)
+@@ -539,6 +543,12 @@ static noinline int __init devtmpfs_setup(void *p)
   * calls.  That call is done while devtmpfs_init, which is marked __init,
   * synchronously waits for it to complete.
   */
