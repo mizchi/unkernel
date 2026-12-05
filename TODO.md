@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<!-- Copyright (C) 2026 mizchi -->
 # TODO
 
 ## Upstream proposals (pithings/unkernel)
@@ -13,8 +15,9 @@ are this fork's (2026-12-04).
 ### In preparation
 
 Measured on upstream's own kernel and Alpine image (upstream/main
-5d0e62f), Node, cold, median of 9, 2026-12-05. Branches are local in
-this session (`up/*`), not pushed yet.
+5d0e62f), Node, cold, median of 9, 2026-12-05. Items 1 and 4 are on
+mizchi/unkernel as `up/cpu-threads` and `up/deferred-smp` (on upstream
+a406e9d); the others are local to the session that made them.
 
 | Alpine, 4 CPUs | "Run /init" | prompt |
 | --- | ---: | ---: |
@@ -34,7 +37,8 @@ this session (`up/*`), not pushed yet.
      `test/api.test.ts` (11 pass).
    - [x] Failure while waiting, injected for CPU 2: logged, the CPU
      started afresh, `nproc` 4.
-   - [ ] Push and open the PR.
+   - [x] Pushed (`up/cpu-threads`).
+   - [ ] Open the PR on pithings/unkernel.
 2. **wasm-ld `--zero-filled-memory`** (`up/zero-filled-memory`: LLVM
    patch 0004, the `arch/wasm/Makefile` line, `build_toolchain`'s
    per-patch apply and the toolchain stamp). On its own the start function
@@ -53,8 +57,10 @@ this session (`up/*`), not pushed yet.
    LAZY_MEMMAP. `kw.smp=boot` keeps the old way.
    - [x] Cut on upstream/main and measured (table above); the SMP tests
      pass; `exec("nproc")` gives 4, `maxcpus=2` 2, `maxcpus=16` 4.
-   - [ ] Open an issue first (behaviour change: a console prompt may see
-     one CPU for a moment), then the PR.
+   - [x] Pushed (`up/deferred-smp`).
+   - [ ] Open the PR on pithings/unkernel; its description asks whether
+     this should be the default or opt-in (a console prompt may see one
+     CPU for a moment).
 
 ### Later
 

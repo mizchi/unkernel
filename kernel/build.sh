@@ -166,12 +166,21 @@ build_toolchain() {
 		mv "$src.tmp" "$src"
 	fi
 	# Each patch the checkout lacks (by its subject's first line), in order:
-	# a checkout from before a new patch gets it, local commits stay.
-	local p s have missing=()
+	# a checkout from before a new patch gets it, local commits stay. One it
+	# has by subject but with other content (a patch changed since) stops
+	# the build: the stamp below must not claim it.
+	local p s have ids missing=()
 	have=$(git -C "$src" log --format=%s "$LLVM_COMMIT..HEAD")
+	ids=$(git -C "$src" log -p "$LLVM_COMMIT..HEAD" | git patch-id --stable | cut -d' ' -f1)
 	for p in "$root"/kernel/patches/llvm/*.patch; do
 		s=$(sed -n 's/^Subject: \(\[PATCH[^]]*\] \)\{0,1\}//p' "$p" | head -1)
-		grep -qF -- "$s" <<< "$have" || missing+=("$p")
+		if ! grep -qF -- "$s" <<< "$have"; then
+			missing+=("$p")
+		elif ! grep -qxF -- "$(git patch-id --stable < "$p" | cut -d' ' -f1)" <<< "$ids"; then
+			echo "$p differs from the commit of its subject in $src:" >&2
+			echo "  git -C $src reset --hard $LLVM_COMMIT, then kernel/build.sh toolchain" >&2
+			exit 1
+		fi
 	done
 	[ ${#missing[@]} = 0 ] || git_am "$src" "${missing[@]}"
 	if [ ! -f "$out/build.ninja" ]; then
