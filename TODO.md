@@ -17,8 +17,8 @@ are this fork's (2026-12-04).
 Measured on upstream's own kernel and Alpine image (upstream/main
 5d0e62f), Node, cold, median of 9, 2026-12-05. Items 1 and 4 are on
 mizchi/unkernel as `up/cpu-threads` and `up/deferred-smp` (on upstream
-a406e9d, which the fork has as `up/base`); the others are local to the
-session that made them. Reference PRs against `up/base`, with the diff
+a406e9d, which the fork has as `up/base`), and so are items 2 and 3
+(`up/zero-filled-memory`, `up/busybox-pin`). Reference PRs against `up/base`, with the diff
 that goes upstream, a Japanese summary and the English text to send:
 mizchi/unkernel#4 (item 1) and mizchi/unkernel#5 (item 4).
 
@@ -54,7 +54,8 @@ mizchi/unkernel#4 (item 1) and mizchi/unkernel#5 (item 4).
 3. **Busybox pin** (`up/busybox-pin`): upstream's base build fails, its
    `busybox-static-1.37.0-r31.apk` is gone from Alpine's mirror (404);
    r32 as this fork has.
-   - [ ] Push and open the PR (independent of the rest).
+   - [x] Pushed (`up/busybox-pin`).
+   - [ ] Open the PR (independent of the rest).
 4. **The other CPUs come up after boot** (`up/deferred-smp`: arch/wasm
    `smp.c`, `smp.h`, `irq.c` `kw_idle()`, `park.c`; `kwtty serve` waits
    for every CPU online and active; tests wait for `nproc`). Separate from
