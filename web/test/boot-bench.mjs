@@ -17,13 +17,18 @@ import { writeFileSync } from "node:fs";
 import { flag, openPage, opt, sleep, startServer } from "./lib.mjs";
 
 const runs = Number(opt("runs", "4"));
+if (!Number.isInteger(runs) || runs < 1) {
+	console.error(`boot-bench: --runs needs a positive integer, not ${opt("runs") ?? "nothing"}`);
+	process.exit(2);
+}
 const port = Number(opt("port", "8097"));
 const extra = new URLSearchParams(opt("query", ""));
 
 const server = await startServer({ port });
-const page = await openPage("boot-bench");
+let page;
 const results = [];
 try {
+	page = await openPage("boot-bench");
 	for (let i = 0; i < runs; i++) {
 		const u = new URL(`http://127.0.0.1:${port}/`);
 		for (const [k, v] of extra) u.searchParams.set(k, v);
@@ -37,6 +42,7 @@ try {
 		const stages = await page.waitFor(
 			"(() => { const s = globalThis.KW?.ui?.stages?.(); const u = s?.find((x) => x.id === 'userspace'); return u && u.t1 != null ? s : null; })()",
 			"the userspace stage", 180000);
+		if (stages.find((s) => s.id === "userspace")?.s === "fail") throw new Error(`run ${i + 1}: the userspace stage failed`);
 		const row = { run: i + 1, kind: i === 0 ? "cold" : "warm" };
 		for (const s of stages) row[s.id] = s.ms == null ? null : Math.round(s.ms);
 		row.total = Math.round(Math.max(...stages.map((s) => s.t1 ?? 0)));
@@ -45,7 +51,7 @@ try {
 		if (flag("times")) console.log(`  ${stages.map((s) => `${s.id} ${Math.round(s.t0 ?? NaN)}-${Math.round(s.t1 ?? NaN)}`).join("  ")}`);
 	}
 } finally {
-	await page.close();
+	await page?.close();
 	await server.kill();
 }
 const warm = results.filter((r) => r.kind === "warm");
@@ -53,7 +59,9 @@ if (warm.length) {
 	const keys = Object.keys(warm[0]).filter((k) => k !== "run" && k !== "kind");
 	const med = (k) => {
 		const v = warm.map((r) => r[k]).filter((x) => x != null).sort((a, b) => a - b);
-		return v.length ? v[Math.floor(v.length / 2)] : null;
+		if (!v.length) return null;
+		const m = v.length >> 1;
+		return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
 	};
 	console.log(`warm median (${warm.length}): ${keys.map((k) => `${k} ${med(k)}`).join("  ")}`);
 }
