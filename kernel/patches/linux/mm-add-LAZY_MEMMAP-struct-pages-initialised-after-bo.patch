@@ -24,11 +24,11 @@ The memory counts in totalram from the start, so the sizes boot derives
 from it (hash tables, min_free_kbytes, tmpfs) are those of the whole
 machine.
 ---
- include/linux/mm.h |  25 ++++++++++
+ include/linux/mm.h |  25 +++++++++
  mm/Kconfig         |  13 +++++
- mm/mm_init.c       | 122 +++++++++++++++++++++++++++++++++++++++++++++
+ mm/mm_init.c       | 124 +++++++++++++++++++++++++++++++++++++++++++++
  mm/page_alloc.c    |   6 +++
- 4 files changed, 166 insertions(+)
+ 4 files changed, 168 insertions(+)
 
 diff --git a/include/linux/mm.h b/include/linux/mm.h
 --- a/include/linux/mm.h
@@ -99,7 +99,7 @@ diff --git a/mm/mm_init.c b/mm/mm_init.c
  
  #include <asm/setup.h>
  
-@@ -789,6 +790,123 @@ static inline void __init_deferred_page(unsigned long pfn, int nid)
+@@ -789,6 +790,125 @@ static inline void __init_deferred_page(unsigned long pfn, int nid)
  }
  #endif /* CONFIG_DEFERRED_STRUCT_PAGE_INIT */
  
@@ -205,7 +205,9 @@ diff --git a/mm/mm_init.c b/mm/mm_init.c
 +/*
 + * From the architecture's idle loop, which then lets the host run: up to
 + * @blocks more blocks, so the work fills time the CPU has nothing else to
-+ * do. Returns whether some is left.
++ * do. Returns whether it did some: then the caller goes back to the
++ * scheduler before it sleeps, for the next blocks or for the completion
++ * work the last block queued.
 + */
 +bool lazy_memmap_idle(unsigned int blocks)
 +{
@@ -216,14 +218,14 @@ diff --git a/mm/mm_init.c b/mm/mm_init.c
 +	spin_lock_irqsave(&lazy_memmap_lock, flags);
 +	lazy_memmap_some(blocks);
 +	spin_unlock_irqrestore(&lazy_memmap_lock, flags);
-+	return lazy_memmap_pending();
++	return true;
 +}
 +#endif /* CONFIG_LAZY_MEMMAP */
 +
  void __meminit init_deferred_page(unsigned long pfn, int nid)
  {
  	__init_deferred_page(pfn, nid);
-@@ -880,6 +998,10 @@ void __meminit memmap_init_range(unsigned long size, int nid, unsigned long zone
+@@ -880,6 +1000,10 @@ void __meminit memmap_init_range(unsigned long size, int nid, unsigned long zone
  		 * function.  They do not exist on hotplugged memory.
  		 */
  		if (context == MEMINIT_EARLY) {
