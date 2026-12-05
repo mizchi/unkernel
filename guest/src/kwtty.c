@@ -274,12 +274,12 @@ static int cpu_count(const char *s)
 
 /*
  * An SMP kernel brings its other CPUs up once boot is done, when CPU 0
- * first idles (arch/wasm smp.c): serve once they are online, so that a
- * program the host starts right after boot sees every CPU (nproc). At
- * most 10 s; the host retries its connection meanwhile. Not with nosmp,
- * kw.smp=boot or a maxcpus= other than NR_CPUS (which the kernel takes
- * as none): the kernel brought up what it will before init then, and
- * the CPUs above maxcpus= stay offline.
+ * first idles long enough (arch/wasm smp.c, kw.smp): serve once they are
+ * online, so that a program the host starts right after boot sees every
+ * CPU (nproc). At most 10 s; the host retries its connection meanwhile.
+ * Not with nosmp, kw.smp=boot or a maxcpus= other than NR_CPUS (which
+ * the kernel takes as none): the kernel brought up what it will before
+ * init then, and the CPUs above maxcpus= stay offline.
  */
 static void wait_cpus(void)
 {

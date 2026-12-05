@@ -5839,8 +5839,8 @@ new file mode 100644
 +
 +/*
 + * CPU 0 has nothing to run: sleep in the host until @timeout (ns, -1: none)
-+ * or a host event. Once init runs, the first such idle brings up the other
-+ * CPUs instead (kw_smp_idle()).
++ * or a host event. Once init runs, the first long enough idle brings up
++ * the other CPUs instead (kw_smp_idle()).
 + */
 +static void kw_idle(long long timeout)
 +{
