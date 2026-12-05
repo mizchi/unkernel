@@ -165,9 +165,15 @@ build_toolchain() {
 		fi
 		mv "$src.tmp" "$src"
 	fi
-	if ! git -C "$src" log --oneline -3 | grep -q "linker scripts"; then
-		git_am "$src" "$root"/kernel/patches/llvm/*.patch
-	fi
+	# Each patch the checkout lacks (by its subject's first line), in order:
+	# a checkout from before a new patch gets it, local commits stay.
+	local p s have missing=()
+	have=$(git -C "$src" log --format=%s "$LLVM_COMMIT..HEAD")
+	for p in "$root"/kernel/patches/llvm/*.patch; do
+		s=$(sed -n 's/^Subject: \(\[PATCH[^]]*\] \)\{0,1\}//p' "$p" | head -1)
+		grep -qF -- "$s" <<< "$have" || missing+=("$p")
+	done
+	[ ${#missing[@]} = 0 ] || git_am "$src" "${missing[@]}"
 	if [ ! -f "$out/build.ninja" ]; then
 		cmake -G Ninja -S "$src/llvm" -B "$out" -DCMAKE_BUILD_TYPE=Release \
 			-DLLVM_ENABLE_PROJECTS=lld -DLLVM_TARGETS_TO_BUILD=WebAssembly \
@@ -181,6 +187,14 @@ build_toolchain() {
 		ln -sf "$(real_bin $t)" "$toolchain/$t"
 	done
 	ln -sf "$out/bin/lld" "$toolchain/wasm-ld"
+	llvm_patches_sum > "$toolchain/.llvm-patches"
+}
+
+# The wasm-ld patches a toolchain was built with (build_toolchain's stamp):
+# a kernel build rebuilds one from before a patch changed, since the
+# kernel's link takes a missing option silently (ld-option).
+llvm_patches_sum() {
+	cat "$root"/kernel/patches/llvm/*.patch | sha256sum | cut -d' ' -f1
 }
 
 prepare_kernel_tree() {
@@ -337,7 +351,8 @@ build_kernel() {
 		out="$kout_smp"
 		frags+=(kw_smp.config)
 	fi
-	[ -x "$toolchain/wasm-ld" ] || build_toolchain
+	[ -x "$toolchain/wasm-ld" ] && [ "$(cat "$toolchain/.llvm-patches" 2>/dev/null)" = "$(llvm_patches_sum)" ] ||
+		build_toolchain
 	prepare_kernel_tree
 	kernel_stamps
 	kwemu="$(kwemu_obj "$variant")" || exit 1

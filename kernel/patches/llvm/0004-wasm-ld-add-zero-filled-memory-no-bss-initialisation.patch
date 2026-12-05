@@ -1,0 +1,77 @@
+From 40808993b443967364511ed069cb825dfb44788c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 15:56:23 +0000
+Subject: [PATCH] wasm-ld: add --zero-filled-memory, no bss initialisation of
+ an imported memory
+
+An imported memory that the embedder creates for the module (a new
+WebAssembly.Memory is all zero) needs no memory.fill of the bss segments
+in __wasm_init_memory. For a kernel with 10 MB of bss that fill is the
+first thing it does, and it makes the engine commit every page of it.
+With --zero-filled-memory the bss segments get no initialisation, so a
+module whose other segments are active has no __wasm_init_memory.
+---
+ lld/wasm/Config.h   | 1 +
+ lld/wasm/Driver.cpp | 1 +
+ lld/wasm/Options.td | 4 ++++
+ lld/wasm/Writer.cpp | 5 +++++
+ 4 files changed, 11 insertions(+)
+
+diff --git a/lld/wasm/Config.h b/lld/wasm/Config.h
+index 5817d37d4..fe3dbc37f 100644
+--- a/lld/wasm/Config.h
++++ b/lld/wasm/Config.h
+@@ -57,6 +57,7 @@ struct Config {
+   bool disableVerify;
+   bool experimentalPic;
+   bool emitRelocs;
++  bool zeroFilledMemory;
+   bool exportAll;
+   bool exportDynamic;
+   bool exportTable;
+diff --git a/lld/wasm/Driver.cpp b/lld/wasm/Driver.cpp
+index 4296f764b..4c42da878 100644
+--- a/lld/wasm/Driver.cpp
++++ b/lld/wasm/Driver.cpp
+@@ -575,6 +575,7 @@ static void readConfigs(opt::InputArgList &args) {
+   }
+ 
+   ctx.arg.sharedMemory = args.hasArg(OPT_shared_memory);
++  ctx.arg.zeroFilledMemory = args.hasArg(OPT_zero_filled_memory);
+   ctx.arg.soName = args.getLastArgValue(OPT_soname);
+   ctx.arg.importTable = args.hasArg(OPT_import_table);
+   ctx.arg.importUndefined = args.hasArg(OPT_import_undefined);
+diff --git a/lld/wasm/Options.td b/lld/wasm/Options.td
+index 14a4ba206..501e5ba65 100644
+--- a/lld/wasm/Options.td
++++ b/lld/wasm/Options.td
+@@ -224,6 +224,10 @@ def export_memory_with_name: JJ<"export-memory=">,
+ def shared_memory: FF<"shared-memory">,
+   HelpText<"Use shared linear memory">;
+ 
++def zero_filled_memory: FF<"zero-filled-memory">,
++  HelpText<"Assume an imported memory is all zero when the module starts: "
++           "no memory.fill of the bss segments in __wasm_init_memory">;
++
+ defm soname: Eq<"soname", "Set the module name in the generated name section">;
+ 
+ def import_table: FF<"import-table">,
+diff --git a/lld/wasm/Writer.cpp b/lld/wasm/Writer.cpp
+index 6c8c74781..d066fa418 100644
+--- a/lld/wasm/Writer.cpp
++++ b/lld/wasm/Writer.cpp
+@@ -1353,6 +1353,11 @@ static void createFunction(DefinedFunction *func, StringRef bodyContent) {
+ }
+ 
+ bool Writer::needsPassiveInitialization(const OutputSegment *segment) {
++  // An imported memory that the embedder promises is all zero
++  // (--zero-filled-memory) needs no bss initialization at all.
++  if (segment->isBss && !segment->requiredInBinary() &&
++      ctx.arg.zeroFilledMemory)
++    return false;
+   // If bulk memory features is supported then we can perform bss initialization
+   // (via memory.fill) during `__wasm_init_memory`.
+   if (ctx.arg.memoryImport.has_value() && !segment->requiredInBinary())
+-- 
+2.43.0
+

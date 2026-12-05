@@ -166,7 +166,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/Kbuild                         |    1 +
  arch/wasm/Kconfig                        |  119 +++
  arch/wasm/Kconfig.debug                  |    1 +
- arch/wasm/Makefile                       |   64 ++
+ arch/wasm/Makefile                       |   70 ++
  arch/wasm/include/asm/Kbuild             |   11 +
  arch/wasm/include/asm/asm.h              |   44 +
  arch/wasm/include/asm/atomic.h           |   77 ++
@@ -269,7 +269,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  drivers/tty/hvc/Makefile                 |    1 +
  drivers/tty/hvc/hvc_wasm.c               |  174 ++++
  scripts/Makefile.clang                   |    1 +
- 106 files changed, 10441 insertions(+)
+ 106 files changed, 10447 insertions(+)
  create mode 100644 arch/wasm/Kbuild
  create mode 100644 arch/wasm/Kconfig
  create mode 100644 arch/wasm/Kconfig.debug
@@ -514,7 +514,7 @@ diff --git a/arch/wasm/Makefile b/arch/wasm/Makefile
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/Makefile
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,70 @@
 +# SPDX-License-Identifier: GPL-2.0-only
 +
 +KBUILD_DEFCONFIG := kw_defconfig
@@ -547,6 +547,12 @@ new file mode 100644
 +KCFLAGS += -matomics -mbulk-memory
 +KAFLAGS += -matomics -mbulk-memory
 +endif
++
++# The host creates the kernel's memory new for each boot (a restore copies
++# the snapshot in after the start function), so it is all zero: no
++# memory.fill of the bss (about 10 MB) at the start. Only the patched
++# wasm-ld has the option (kernel/patches/llvm).
++LDFLAGS_vmlinux += $(call ld-option,--zero-filled-memory)
 +
 +# The module exports only what the host reads (unkernel's js/core): the
 +# entry points and the function table, which kwemu's JIT fills, and the
