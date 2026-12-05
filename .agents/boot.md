@@ -38,8 +38,10 @@ Each is self-contained, keeps behaviour, and helps there as here.
   kernel's link): the kernel's memory is imported and always new, so the
   start function no longer clears bss with a 9.75 MB `memory.fill`.
   Upstream already carries patches to wasm-ld; an LLVM upstream proposal
-  would need a case beyond this one. Part of "Run /init" 107 to 71 ms
-  together with the lazy memmap (below).
+  would need a case beyond this one. The start function (instantiate)
+  9.7 to 4.5 ms; a whole boot shows no difference beyond its noise
+  (upstream's kernel, Node, cold, 2026-12-05): the "Run /init" 107 to
+  71 ms with it and the lazy memmap (below) is the lazy memmap's.
 - **The base's `/init` in C** (`kwbox`, `guest/src/kwboot.c`), and the kw
   layer's `rc`, `welcome` and the label lookup: busybox scripts cost about
   20 forks and execs under kwemu for `/init` alone. Same sequence,
