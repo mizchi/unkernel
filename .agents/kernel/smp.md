@@ -20,7 +20,8 @@ The host side: js.md, CPU threads.
   (setup_arch) makes them possible and present, capped by `nr_cpus=`, and
   takes kwemu's 9 MiB state for each from memblock (CPU 0's is static).
 - `__cpu_up()` calls `wasm_cpu_start(cpu, idle)`: the host starts a thread
-  with a new instance, which enters the export `kw_secondary_entry(idle)`
+  with a new instance, or lets the one it started with the first CPU run
+  (js.md, CPU threads), which enters the export `kw_secondary_entry(idle)`
   (entry.S), then `kw_secondary_start()` (smp.c). `__cpu_up()` waits up to
   30 s for it to come online.
 - **The data-segment flag.** With a shared memory every instance's start

@@ -722,12 +722,15 @@ export class Kernel {
 			this.standby.delete(cpu);
 			this.abandoned.add(ep);
 			ep.terminate();
-			this.log(`[host] the waiting thread of CPU ${cpu} failed: ${msg}`);
+			this.log(`[host] dropped the waiting thread of ${msg}`);
 			return true;
 		};
 		ep.listen({
 			message: (m) => { if (m.t !== "fatal" || !dropped(m.msg)) this.onCpuMessage(m); },
-			error: (e) => { if (!dropped(errorText(e))) this.fatal(`CPU ${cpu}: ${errorText(e)}`); },
+			error: (e) => {
+				const msg = `CPU ${cpu}: ${errorText(e)}`;
+				if (!dropped(msg)) this.fatal(msg);
+			},
 		});
 		return { ep, jitMirror };
 	}
