@@ -13,7 +13,8 @@
 //
 //   node test/smp-scale.ts [--cpus 1,2,4] [--distro alpine|debian|none]
 //                          [--mem MiB] [--runs 3] [--scale 1] [--only a,b]
-//                          [--no-jit] [--append CMDLINE] [--up] [--json FILE]
+//                          [--no-jit] [--append CMDLINE] [--up] [--pin FILE]
+//                          [--json FILE]
 // --up: the 1-CPU row boots the UP kernel (default: the SMP kernel with
 // nr_cpus=1, so efficiency compares one build).
 //   UNKERNEL_TEST_KERNEL=path ...   another bundle
@@ -35,6 +36,10 @@ const jit = !flag("--no-jit");
 const append = opt("--append", "");
 const only = opt("--only", "").split(",").filter(Boolean);
 const kernel = process.env.UNKERNEL_TEST_KERNEL;
+// --pin FILE: test/smp-pin.c built for the guest (`pin CPU CMD...`: sched_setaffinity, then
+// exec) copied into the guest; copy i then runs pinned to CPU i, so no task
+// of one copy moves or wakes across CPUs.
+const pinBin = opt("--pin", "");
 const log = (m: string) => process.stderr.write(`${m}\n`);
 
 // Each workload is one copy's command; N copies run in parallel.
@@ -128,13 +133,18 @@ async function runConf(cpus: number): Promise<ConfResult> {
 			if (Number(res.nproc) >= cpus) break;
 			await new Promise((r) => setTimeout(r, 50));
 		}
+		if (pinBin) {
+			const r = await vm.exec("sh", ["-c", "cat > /tmp/pin && chmod +x /tmp/pin"], { input: new Uint8Array(readFileSync(pinBin)) });
+			if (r.exitCode !== 0) throw new Error(`--pin: ${r.stderr}`);
+		}
 		log(`${cpus} CPU(s): shell in ${res.bootMs} ms, nproc ${res.nproc}, host ${os.availableParallelism()} threads`);
 		const n = (x: number) => Math.max(1, Math.round(x * scale));
 		for (const w of works) {
 			if (only.length && !only.includes(w.id)) continue;
 			const wr: WorkResult = { id: w.id, runs: [], median: NaN };
 			res.works.push(wr);
-			const copies = Array.from({ length: cpus }, () => `(${w.cmd(n)}) &`).join(" ");
+			const cmd = w.cmd(n).replace(/'/g, `'\\''`);
+			const copies = Array.from({ length: cpus }, (_, i) => pinBin ? `/tmp/pin ${i} sh -c '${cmd}' &` : `(${w.cmd(n)}) &`).join(" ");
 			const script = `S0=$(cat /proc/stat); M0=$(cat /proc/kwmove 2>/dev/null); ${copies} wait; ` +
 				`echo "$S0"; echo @@M0; echo "$M0"; echo @@S1; cat /proc/stat; echo @@M1; cat /proc/kwmove 2>/dev/null`;
 			try {
@@ -210,7 +220,7 @@ for (const r of results) {
 		detail.push(`| ${w.id} | ${Math.round(m.ms)} | ${pct(g.user + g.nice, tot)} | ${pct(g.system, tot)} | ${pct(g.irq + g.softirq, tot)} | ${pct(g.idle + g.iowait, tot)} | ${per} | ${(m.hostTotalMs / m.ms).toFixed(2)} | ${thr} | ${km} |`);
 	}
 }
-console.log(`${os.cpus()[0]?.model}, ${os.availableParallelism()} threads, Node ${process.version}, ${new Date().toISOString().slice(0, 10)}; distro ${distroName}, ${mem} MiB, jit ${jit}, ${runs} runs (median), scale ${scale}; N copies on N CPUs\n\n${head}\n| --- | ${results.map(() => "---").join(" | ")} | ${results.filter((r) => r !== base).map(() => "---").join(" | ")} |\n${rows.join("\n")}\n${detail.join("\n")}`);
+console.log(`${os.cpus()[0]?.model}, ${os.availableParallelism()} threads, Node ${process.version}, ${new Date().toISOString().slice(0, 10)}; ${pinBin ? "copies pinned, " : ""}distro ${distroName}, ${mem} MiB, jit ${jit}, ${runs} runs (median), scale ${scale}; N copies on N CPUs\n\n${head}\n| --- | ${results.map(() => "---").join(" | ")} | ${results.filter((r) => r !== base).map(() => "---").join(" | ")} |\n${rows.join("\n")}\n${detail.join("\n")}`);
 const json = opt("--json", "");
-if (json) writeFileSync(json, JSON.stringify({ host: os.cpus()[0]?.model, threads: os.availableParallelism(), node: process.version, date: new Date().toISOString(), options: { distro: distroName, mem, jit, runs, scale, append }, results }, null, 1));
+if (json) writeFileSync(json, JSON.stringify({ host: os.cpus()[0]?.model, threads: os.availableParallelism(), node: process.version, date: new Date().toISOString(), options: { distro: distroName, mem, jit, runs, scale, append, pin: !!pinBin }, results }, null, 1));
 process.exit(0);
