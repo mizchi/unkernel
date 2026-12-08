@@ -144,11 +144,27 @@ to the arch instead (`arch_stay_move_to()`, which sets TIF_KW_MOVE and
 `thread.move_to`):
 
 - `sched_exec()`, whose stopper cannot move a held task (it asks with the
-  task's own mask, since `cpus_ptr` is its CPU's);
+  task's own mask, since `cpus_ptr` is its CPU's). With `kw_exec_defer=1`
+  (the default) the CPU is kept in `thread.exec_move` and named only if a
+  tick of the task's CPU finds it still running (`kw_exec_move_tick()`,
+  which picks another idle CPU if that one is busy now), so a short
+  program stays beside its parent;
 - the wakeup of a held user task whose CPU is busy (`stay_wake_target()`
   in `select_task_rq()`): the waker's CPU for a WF_SYNC wakeup from another
   CPU, else the first idle CPU; a WF_SYNC wakeup on the task's own CPU
   keeps the pair together.
+
+A fork child starts on its parent's CPU when the parent is all that CPU
+runs (`kw_fork_local=1`, the default, in `select_task_rq_fair()`; new
+threads and the children of a busy parent take the idlest CPU, 2 keeps
+every child local, 0 is upstream's). A child the parent does not wait for
+has not run yet when an idle CPU's balance pulls it. The two defaults
+against `kw_fork_local=0 kw_exec_defer=0` (2026-12-08, base shell, a
+4-thread host, `test/smp-scale.ts --scale 10`, medians of 5 alternating
+rounds): fork+exec of `/bin/true` 550 to 480 ms on 2 CPUs and 727 to
+569 on 4 (moves per run about 200-500 to under 10), subshell forks 917
+to 815 and 1043 to 830; loop, gzip, sort, sha, syscall and mmap on 4
+CPUs within noise (-7 to +1%).
 
 The task finishes its system call where it slept, and
 `kw_exit_to_user_move()` takes the hint on its way to user mode only if
