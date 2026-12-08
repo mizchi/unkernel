@@ -215,6 +215,14 @@ export function walkBody(w: Uint8Array, p: number, end: number, imm: (kind: ImmK
 			else throw new Error(`kremap: unknown opcode 0xfc ${sub}`);
 			break;
 		}
+		case 0xfd: { // SIMD (a kernel built with -msimd128)
+			const sub = uleb();
+			if (sub <= 11 || sub === 92 || sub === 93) memarg(); // v128.load*, v128.store, v128.load{32,64}_zero
+			else if (sub === 12 || sub === 13) p += 16; // v128.const, i8x16.shuffle
+			else if (sub >= 21 && sub <= 34) p++; // extract_lane, replace_lane
+			else if (sub >= 84 && sub <= 91) { memarg(); p++; } // v128.load*_lane, v128.store*_lane
+			break;
+		}
 		case 0xfe: {
 			const sub = uleb();
 			if (sub === 3) p++;

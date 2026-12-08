@@ -146,7 +146,7 @@ async function runConf(cpus: number): Promise<ConfResult> {
 			const cmd = w.cmd(n).replace(/'/g, `'\\''`);
 			const copies = Array.from({ length: cpus }, (_, i) => pinBin ? `/tmp/pin ${i} sh -c '${cmd}' &` : `(${w.cmd(n)}) &`).join(" ");
 			const script = `S0=$(cat /proc/stat); M0=$(cat /proc/kwmove 2>/dev/null); ${copies} wait; ` +
-				`echo "$S0"; echo @@M0; echo "$M0"; echo @@S1; cat /proc/stat; echo @@M1; cat /proc/kwmove 2>/dev/null`;
+				`echo "$S0"; echo @@M0; echo "$M0"; echo @@S1; cat /proc/stat; echo @@M1; cat /proc/kwmove 2>/dev/null || true`;
 			try {
 				for (let i = 0; i <= runs; i++) {
 					const h0 = hostThreads();
