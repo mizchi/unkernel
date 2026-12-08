@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: unkernel <unkernel@localhost>
+Date: Tue, 8 Dec 2026 08:01:42 +0000
+Subject: [PATCH] sched/fair: kw_fork_local=, keep a fork child on its parent's
+ CPU
+
+An arch that holds tasks on their CPU (ARCH_TASKS_STAY_ON_CPU) runs each
+CPU in a host thread, where a wakeup across CPUs costs a host thread's
+wakeup and a moved task a fresh stack. kw_fork_local=1 starts a child on
+the parent's CPU while the parent is all that CPU runs (a parent that
+forks and waits), 2 always; 3 as 1, and exec stays on a CPU that runs
+only the task. 0, the default, keeps SD_BALANCE_FORK and SD_BALANCE_EXEC.
+---
+ kernel/sched/fair.c | 33 +++++++++++++++++++++++++++++++++
+ 1 file changed, 33 insertions(+)
+
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -45,6 +45,7 @@
+ #include <linux/cpuidle.h>
+ #include <linux/interrupt.h>
+ #include <linux/memory-tiers.h>
++#include <linux/moduleparam.h>
+ #include <linux/mempolicy.h>
+ #include <linux/mutex_api.h>
+ #include <linux/profile.h>
+@@ -9914,6 +9915,34 @@ static int find_energy_efficient_cpu(struct task_struct *p, int prev_cpu)
+ 	return target;
+ }
+ 
++#ifdef CONFIG_ARCH_TASKS_STAY_ON_CPU
++/*
++ * Where a fork child starts and where exec sends a task (kw_fork_local=,
++ * writable at run time): 0 the idlest CPU (SD_BALANCE_FORK and
++ * SD_BALANCE_EXEC, as upstream); 1 a fork child on the parent's CPU when
++ * the parent is all it runs, so a parent that forks and waits keeps the
++ * child and the wakeup at its exit on one CPU, and the idlest CPU
++ * otherwise; 2 a fork child always on the parent's CPU; 3 as 1, and exec
++ * also stays on a CPU that runs only the task. On an arch whose CPUs are
++ * host threads a wakeup across CPUs costs a host thread's wakeup, and a
++ * moved task a fresh stack and its compiled code, far more than on
++ * hardware.
++ */
++static int kw_fork_local;
++core_param(kw_fork_local, kw_fork_local, int, 0644);
++
++static bool stay_fork_local(struct task_struct *p, int cpu, int wake_flags)
++{
++	int mode = READ_ONCE(kw_fork_local);
++
++	if (!mode || !cpumask_test_cpu(cpu, p->cpus_ptr))
++		return false;
++	if (wake_flags & WF_EXEC)
++		return mode == 3 && this_rq()->nr_running <= 1;
++	return mode == 2 || this_rq()->nr_running <= 1;
++}
++#endif
++
+ /*
+  * select_task_rq_fair: Select target runqueue for the waking task in domains
+  * that have the relevant SD flag set. In practice, this is SD_BALANCE_WAKE,
+@@ -9939,6 +9968,10 @@ select_task_rq_fair(struct task_struct *p, int prev_cpu, int wake_flags)
+ 	 * required for stable ->cpus_allowed
+ 	 */
+ 	lockdep_assert_held(&p->pi_lock);
++#ifdef CONFIG_ARCH_TASKS_STAY_ON_CPU
++	if ((wake_flags & (WF_FORK | WF_EXEC)) && stay_fork_local(p, cpu, wake_flags))
++		return cpu;
++#endif
+ 	if (wake_flags & WF_TTWU) {
+ 		record_wakee(p);
+ 
