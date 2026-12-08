@@ -1,0 +1,149 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: unkernel <unkernel@localhost>
+Date: Tue, 8 Dec 2026 08:37:49 +0000
+Subject: [PATCH] wasm: kw_exec_defer=, take exec's CPU only for a task still
+ running at a tick
+
+sched_exec() names the idlest CPU, which a held task takes on its way to
+user mode. A short program (a shell's /bin/true) then moves to a fresh
+stack and cold compiled code for a few hundred microseconds and wakes
+its parent across CPUs at its exit. kw_exec_defer=1, the default, keeps
+the CPU named until a tick finds the task still running, checks it
+again then, and moves only if this CPU has other work, as any hint;
+0 takes it at once.
+---
+ arch/wasm/include/asm/entry-common.h |  1 +
+ arch/wasm/include/asm/processor.h    |  5 +++
+ arch/wasm/kernel/process.c           | 47 ++++++++++++++++++++++++++++
+ arch/wasm/kernel/time.c              |  4 +++
+ 4 files changed, 57 insertions(+)
+
+diff --git a/arch/wasm/include/asm/entry-common.h b/arch/wasm/include/asm/entry-common.h
+--- a/arch/wasm/include/asm/entry-common.h
++++ b/arch/wasm/include/asm/entry-common.h
+@@ -13,6 +13,7 @@
+  */
+ void kw_exit_to_user_schedule(void);
+ void kw_exit_to_user_move(void);
++void kw_exec_move_tick(void);
+ #define arch_exit_to_user_mode_schedule kw_exit_to_user_schedule
+ 
+ /*
+diff --git a/arch/wasm/include/asm/processor.h b/arch/wasm/include/asm/processor.h
+--- a/arch/wasm/include/asm/processor.h
++++ b/arch/wasm/include/asm/processor.h
+@@ -70,6 +70,11 @@ struct thread_struct {
+ 	 * (arch_stay_move_to(): exec, a wakeup on a busy CPU), 0 for none.
+ 	 */
+ 	int move_to;
++	/*
++	 * 1 + the CPU exec named, kept until the task is still running at a
++	 * tick (kw_exec_defer=): a program that ends sooner never moves.
++	 */
++	int exec_move;
+ 	int (*restart_fn)(void *);
+ 	void *restart_arg;
+ #endif
+diff --git a/arch/wasm/kernel/process.c b/arch/wasm/kernel/process.c
+--- a/arch/wasm/kernel/process.c
++++ b/arch/wasm/kernel/process.c
+@@ -11,6 +11,7 @@
+ 
+ #include <linux/entry-common.h>
+ #include <linux/kthread.h>
++#include <linux/moduleparam.h>
+ #include <linux/ptrace.h>
+ #include <linux/sched.h>
+ #include <linux/sched/debug.h>
+@@ -285,6 +286,20 @@ void kw_exit_to_user_move(void)
+ 	kw_stay_schedule(dest);
+ }
+ 
++/*
++ * kw_exec_defer=1 (the default): the CPU exec names for a held task (sched_exec(), the
++ * idlest CPU) is taken only if the task is still running at a tick of
++ * this CPU, so a short program (a shell's /bin/true, sed, test) stays
++ * where it started, beside its parent asleep in wait(), instead of moving
++ * to a fresh stack and cold compiled code for a few hundred microseconds
++ * and waking that parent across CPUs at its exit. At the tick the CPU
++ * named is checked again (another idle one if it is busy now), and the
++ * move goes as any hint (kw_exit_to_user_move(): only if this CPU has
++ * other work). 0 takes it at once.
++ */
++static bool kw_exec_defer = true;
++core_param(kw_exec_defer, kw_exec_defer, bool, 0644);
++
+ /*
+  * The scheduler would have moved @p, held, to @cpu (sched_exec(), a wakeup
+  * on a busy CPU while @cpu was idle): let a user task try on its way to
+@@ -295,10 +310,41 @@ void arch_stay_move_to(struct task_struct *p, int cpu)
+ {
+ 	if (p->flags & (PF_KTHREAD | PF_USER_WORKER))
+ 		return;
++	/* exec (the only caller for current): see kw_exec_move_tick(). */
++	if (p == current && READ_ONCE(kw_exec_defer)) {
++		p->thread.exec_move = cpu + 1;
++		return;
++	}
+ 	p->thread.move_to = cpu + 1;
+ 	set_tsk_thread_flag(p, TIF_KW_MOVE);
+ }
+ 
++/* The timer interrupt, on the interrupted task. */
++void kw_exec_move_tick(void)
++{
++	struct task_struct *p = current;
++	int dest = p->thread.exec_move - 1, cpu;
++
++	if (likely(dest < 0))
++		return;
++	p->thread.exec_move = 0;
++	if (single_task_running())
++		return;
++	if (!idle_cpu(dest) || !cpu_active(dest)) {
++		dest = -1;
++		for_each_cpu_wrap(cpu, &p->cpus_mask, smp_processor_id()) {
++			if (cpu != smp_processor_id() && idle_cpu(cpu) && cpu_active(cpu)) {
++				dest = cpu;
++				break;
++			}
++		}
++		if (dest < 0)
++			return;
++	}
++	p->thread.move_to = dest + 1;
++	set_tsk_thread_flag(p, TIF_KW_MOVE);
++}
++
+ /*
+  * A user task switched out in kw_exit_to_user_schedule() starts on this
+  * CPU on a fresh stack: finish that schedule() and run the exit to user
+@@ -444,6 +490,7 @@ int copy_thread(struct task_struct *p, const struct kernel_clone_args *args)
+ 	p->thread.restart_fn = NULL;
+ 	p->thread.movable = 0;
+ 	p->thread.move_to = 0;
++	p->thread.exec_move = 0;
+ 	clear_ti_thread_flag(task_thread_info(p), TIF_KW_MOVE);
+ 	/*
+ 	 * Not the parent's hold (fork copies migration_disabled and, for a
+diff --git a/arch/wasm/kernel/time.c b/arch/wasm/kernel/time.c
+--- a/arch/wasm/kernel/time.c
++++ b/arch/wasm/kernel/time.c
+@@ -6,6 +6,7 @@
+ #include <linux/timekeeping.h>
+ #include <linux/sched_clock.h>
+ 
++#include <asm/entry-common.h>
+ #include <asm/irq.h>
+ #include <asm/time.h>
+ #include <asm/wasm.h>
+@@ -62,6 +63,9 @@ static irqreturn_t wasm_timer_interrupt(int irq, void *dev_id)
+ 	struct clock_event_device *ce = dev_id;
+ 
+ 	ce->event_handler(ce);
++#ifdef CONFIG_SMP
++	kw_exec_move_tick();
++#endif
+ 	return IRQ_HANDLED;
+ }
+ 
