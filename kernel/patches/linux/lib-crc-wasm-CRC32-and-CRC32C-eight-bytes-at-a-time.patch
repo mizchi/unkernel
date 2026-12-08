@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: unkernel <unkernel@localhost>
+From: mizchi <miz404@gmail.com>
 Date: Tue, 8 Dec 2026 09:12:39 +0000
 Subject: [PATCH] lib/crc: wasm: CRC32 and CRC32C eight bytes at a time
 
@@ -12,8 +12,8 @@ half. The tables are built at init; until then, and for crc32_be(), the
 base loop.
 ---
  lib/crc/Kconfig      |  1 +
- lib/crc/wasm/crc32.h | 74 ++++++++++++++++++++++++++++++++++++++++++++
- 2 files changed, 75 insertions(+)
+ lib/crc/wasm/crc32.h | 77 ++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 78 insertions(+)
  create mode 100644 lib/crc/wasm/crc32.h
 
 diff --git a/lib/crc/Kconfig b/lib/crc/Kconfig
@@ -31,7 +31,7 @@ diff --git a/lib/crc/wasm/crc32.h b/lib/crc/wasm/crc32.h
 new file mode 100644
 --- /dev/null
 +++ b/lib/crc/wasm/crc32.h
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,77 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * CRC32 (little endian) and CRC32C eight bytes at a time ("slicing by
@@ -39,10 +39,12 @@ new file mode 100644
 + * loop's one table lookup per byte, with each step waiting on the last,
 + * runs at about 400 MB/s in V8 against 1.8 GB/s for this. ext4's
 + * metadata checksums and jbd2's block tags spend most of their time here.
-+ * The tables (8 KiB per polynomial) are built at init; until then, and
-+ * for crc32_be(), the base loop.
++ * The tables (8 KiB per polynomial) are built by an early initcall, which
++ * runs before smp_init() and so before any other CPU starts: the flag
++ * needs no barrier. Until then, and for crc32_be(), the base loop.
 + */
 +
++#include <linux/init.h>
 +#include <linux/unaligned.h>
 +
 +static u32 crc32_le_s8[8][256] __ro_after_init;
@@ -82,25 +84,26 @@ new file mode 100644
 +
 +static inline u32 crc32_le_arch(u32 crc, const u8 *p, size_t len)
 +{
-+	if (len < 16 || !smp_load_acquire(&crc32_s8_ready))
++	if (len < 16 || !crc32_s8_ready)
 +		return crc32_le_base(crc, p, len);
 +	return crc32_s8(crc32_le_s8, crc, p, len);
 +}
 +
 +static inline u32 crc32c_arch(u32 crc, const u8 *p, size_t len)
 +{
-+	if (len < 16 || !smp_load_acquire(&crc32_s8_ready))
++	if (len < 16 || !crc32_s8_ready)
 +		return crc32c_base(crc, p, len);
 +	return crc32_s8(crc32c_s8, crc, p, len);
 +}
 +
-+#define crc32_mod_init_arch crc32_mod_init_arch
-+static void __init crc32_mod_init_arch(void)
++static int __init crc32_s8_init(void)
 +{
 +	crc32_s8_fill(crc32_le_s8, crc32table_le);
 +	crc32_s8_fill(crc32c_s8, crc32ctable_le);
-+	smp_store_release(&crc32_s8_ready, true);
++	crc32_s8_ready = true;
++	return 0;
 +}
++early_initcall(crc32_s8_init);
 +
 +static inline u32 crc32_optimizations_arch(void)
 +{
