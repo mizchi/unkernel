@@ -45,9 +45,9 @@ const works: Work[] = [
 	{ id: "gzip", what: "seq | gzip (compute, pipe)", cmd: (n) => `seq ${n(150000)} | gzip -c >/dev/null` },
 	{ id: "sort", what: "seq | sort -rn | md5sum (compute, pipes, memory)", cmd: (n) => `seq ${n(40000)} | sort -rn | md5sum >/dev/null` },
 	{ id: "sha", what: "dd | sha256sum (pipe copies, compute)", cmd: (n) => `dd if=/dev/zero bs=64k count=${n(128)} 2>/dev/null | sha256sum >/dev/null` },
-	{ id: "syscall", what: "dd bs=1 (read/write syscalls)", cmd: (n) => `dd if=/dev/zero of=/dev/null bs=1 count=${n(60000)} 2>/dev/null` },
-	{ id: "spawn", what: "fork+exec /bin/true (mm, exec, faults)", cmd: (n) => `for i in $(seq ${n(40)}); do /bin/true; done` },
-	{ id: "fork", what: "subshell forks (fork+exit, no exec)", cmd: (n) => `for i in $(seq ${n(60)}); do (:); done` },
+	{ id: "syscall", what: "dd bs=1 (read/write syscalls)", cmd: (n) => `dd if=/dev/zero of=/dev/null bs=1 count=${n(400000)} 2>/dev/null` },
+	{ id: "spawn", what: "fork+exec /bin/true (mm, exec, faults)", cmd: (n) => `for i in $(seq ${n(150)}); do /bin/true; done` },
+	{ id: "fork", what: "subshell forks (fork+exit, no exec)", cmd: (n) => `for i in $(seq ${n(300)}); do (:); done` },
 	{ id: "fs", what: "find /usr (VFS, dcache)", cmd: () => `find /usr -xdev >/dev/null 2>&1` },
 	{ id: "mmap", what: "big anon allocs + touch (page faults)", cmd: (n) => `for i in $(seq ${n(8)}); do head -c 4000000 /dev/zero | tr '\\0' a | wc -c >/dev/null; done` },
 ];
