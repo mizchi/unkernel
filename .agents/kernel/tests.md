@@ -107,9 +107,11 @@ What it covers beyond syscalls:
   and moves it at the wakeup; 2000 queued RT signals to a moving thread
   arrive once each; pipe and futex round trips between moving threads keep
   their order; a reader on a busy CPU 0 woken from CPU 1 must leave CPU 0
-  within 40 wakeups; of 5 children that exec beside the busy thread at
-  least 4 start their new image elsewhere; `/proc/kwmove` shows moves and
-  no lost drops.
+  within 40 wakeups. Of 5 children that exec beside the busy thread, at
+  least 4 reach another CPU. The default mode keeps each child runnable
+  through a tick if it starts on CPU 0. With `kw_exec_defer=0` the test
+  samples the CPU on entry to user mode. `/proc/kwmove` shows moves and no
+  lost drops.
 - `jit:` (more than one CPU; kwemu.md, JIT on several CPUs): `hot()` and
   `fphot()` on every CPU at once while signal handlers change FPCR and FPSR
   (sigreturn must undo both); four threads increment their own byte and

@@ -4584,17 +4584,25 @@ static void mv_wake_check(void)
 
 /*
  * A child execs beside a busy thread pinned to CPU 0 while other CPUs idle:
- * the new image must start elsewhere (the move happens on execve()'s way
- * to user mode; the exec'd kwtest exits with its CPU). Each child's result
- * is its CPU's digit, or 'x' for an exit that is no CPU (the exec failed:
- * 99) and 's' for one killed by a signal; those count as abnormal.
+ * the new image must move elsewhere. With exec deferral it polls its CPU
+ * while running through a timer tick. With immediate placement it samples
+ * once on entry to user mode. Each child's result is its CPU's digit, or
+ * 'x' for an invalid exit status and 's' for one killed by a signal.
  */
 static void mv_exec_check(void)
 {
 	pthread_t hog;
 	int i, err = 0, away = 0, abnormal = 0, n = 5;
+	int fd;
+	char defer = 'N';
 	char cpus[16] = "";
 
+	mount("sysfs", "/sys", "sysfs", 0, NULL);
+	fd = open("/sys/module/kernel/parameters/kw_exec_defer", O_RDONLY);
+	if (fd >= 0) {
+		err += read(fd, &defer, 1) != 1;
+		close(fd);
+	}
 	mv_w.stop = 0;
 	mv_w.bad = 0;
 	err += mv_setaff(0, 1) != 0;
@@ -4606,7 +4614,8 @@ static void mv_exec_check(void)
 
 		if (pid == 0) {
 			mv_setaff(0, mv.all);
-			execl("/proc/self/exe", "kwtest", "cpu", (char *)NULL);
+			execl("/proc/self/exe", "kwtest", defer == 'Y' ? "cpu-after-tick" : "cpu",
+			      (char *)NULL);
 			_exit(99);
 		}
 		if (pid < 0 || waitpid(pid, &status, 0) != pid) {
@@ -4626,8 +4635,9 @@ static void mv_exec_check(void)
 		pthread_join(hog, NULL);
 	mv_setaff(0, mv.all);
 	CHECK(!err && !abnormal && !mv_w.bad && away >= n - 1,
-	      "move: exec beside a busy thread on CPU 0: %d of %d new images started on another CPU (%s; err %d, abnormal %d, bad %d)",
-	      away, n, cpus, err, abnormal, mv_w.bad);
+	      "move: exec beside a busy thread on CPU 0: %d of %d new images %s (%s; err %d, abnormal %d, bad %d)",
+	      away, n, defer == 'Y' ? "reached another CPU within 500 ms" : "started on another CPU",
+	      cpus, err, abnormal, mv_w.bad);
 }
 
 static void move_checks(void)
@@ -5059,6 +5069,15 @@ int main(int argc, char **argv)
 		return 0;
 	}
 #ifdef __aarch64__
+	if (argc > 1 && !strcmp(argv[1], "cpu-after-tick")) {
+		long deadline = mv_now_ms() + 500;
+		int cpu = mv_cpu();
+
+		/* Stay runnable so the tick can act on the exec hint. */
+		while (cpu == 0 && mv_now_ms() < deadline)
+			cpu = mv_cpu();
+		return cpu < 0 ? 99 : cpu;
+	}
 	/* exec'd by fp_checks() with FPCR and FPSR set: exec must clear both. */
 	if (argc > 1 && !strcmp(argv[1], "fpstate"))
 		return (MRS(fpcr) != 0) | (MRS(fpsr) != 0) << 1;
