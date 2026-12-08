@@ -44,3 +44,4 @@ wasm-kwusb-a-USB-host-controller-served-by-the-JavaS.patch
 wasm-add-kw_defconfig.patch
 sched-fair-kw_fork_local-keep-a-fork-child-on-its-pa.patch
 wasm-kw_exec_defer-take-exec-s-CPU-only-for-a-task-s.patch
+lib-crc-wasm-CRC32-and-CRC32C-eight-bytes-at-a-time.patch
