@@ -201,7 +201,11 @@ to the arch instead (`arch_stay_move_to()`, which sets TIF_KW_MOVE and
 `thread.move_to`):
 
 - `sched_exec()`, whose stopper cannot move a held task (it asks with the
-  task's own mask, since `cpus_ptr` is its CPU's);
+  task's own mask, since `cpus_ptr` is its CPU's). With `kw_exec_defer=1`
+  (the default) the CPU is kept in `thread.exec_move` and named only if a
+  tick of the task's CPU finds it still running (`kw_exec_move_tick()`,
+  which picks another idle CPU if that one is busy now), so a short
+  program stays beside its parent;
 - the wakeup of a held user task whose CPU is busy (`stay_wake_target()`
   in `select_task_rq()`): the waker's CPU for a WF_SYNC wakeup from another
   CPU, else the first idle CPU; a WF_SYNC wakeup on the task's own CPU

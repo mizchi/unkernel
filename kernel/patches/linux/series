@@ -28,6 +28,7 @@ drm-virtio-Recalculate-ignore_damage_clips-on-every-.patch
 drm-virtio-preserve-damage-clips-for-rendered-resour.patch
 drm-virtio-wait-up-to-30-s-for-a-capset-and-killably.patch
 wasm-add-the-Wasm-WebAssembly-architecture.patch
+wasm-kw_exec_defer-take-exec-s-CPU-only-for-a-task-s.patch
 wasm-kwblk-host-backed-block-devices.patch
 wasm-kwnet-an-Ethernet-device-backed-by-the-JavaScri.patch
 wasm-kwfb-a-lazy-framebuffer-read-by-the-JavaScript-.patch
