@@ -269,6 +269,41 @@ test("fetchRoutes: TCP to a routed name on another port goes to the inner backen
 	assert.match(err!.message, /serves port 80 only/);
 });
 
+test("fetchRoutes: pipelined requests are fetched up to four at once and answered in order", async () => {
+	const realFetch = globalThis.fetch;
+	let inFlight = 0, most = 0;
+	const asked: string[] = [];
+	// Later requests answer first: the order of the answers must still be the guest's.
+	globalThis.fetch = (async (url: string | URL | Request) => {
+		const u = String(url);
+		asked.push(u.replace(/^.*\//, ""));
+		most = Math.max(most, ++inFlight);
+		const n = Number(u.replace(/^.*\/r/, ""));
+		await new Promise((r) => setTimeout(r, 40 - n * 5));
+		inFlight--;
+		return new Response(`body ${n}`, { status: 200, headers: { "content-length": String(`body ${n}`.length) } });
+	}) as typeof fetch;
+	try {
+		const fr = fetchRoutes(undefined, { "mirror.test": "https://example.invalid/base" });
+		const [ip] = await fr.lookup("mirror.test");
+		let got = "";
+		const closed = new Promise<Error | null>((res) => {
+			const c = fr.connect({ host: ip!, port: 80 }, {
+				onConnect() {}, onEnd() {}, onDrain() {}, onClose: res,
+				onData: (u8) => { got += new TextDecoder().decode(u8); },
+			});
+			const reqs = [1, 2, 3, 4, 5, 6].map((n) => `GET /r${n} HTTP/1.1\r\nHost: mirror.test\r\n${n === 6 ? "Connection: close\r\n" : ""}\r\n`);
+			c.write(new TextEncoder().encode(reqs.join("")));
+		});
+		assert.equal(await closed, null);
+		assert.deepEqual([...got.matchAll(/body (\d)/g)].map((m) => Number(m[1])), [1, 2, 3, 4, 5, 6]);
+		assert.deepEqual(asked, ["r1", "r2", "r3", "r4", "r5", "r6"]);
+		assert.equal(most, 4, "four fetches at once, no more");
+	} finally {
+		globalThis.fetch = realFetch;
+	}
+});
+
 test("UDP flows that fail the same way are logged once", () => {
 	const logs: string[] = [];
 	const backend: Partial<NetBackend> = { udp(_a, ev) { ev.onClose(new Error("down")); return { send() {}, close() {} }; } };

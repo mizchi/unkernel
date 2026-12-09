@@ -3,8 +3,9 @@
 // NetStack backend wrapper that answers plain-HTTP connections to chosen
 // host names with the host's fetch() instead of the inner backend: a
 // minimal HTTP/1.1 server per connection (GET and HEAD, keep-alive with
-// pipelining, answered strictly in order). Everything else goes to the
-// inner backend.
+// pipelining, answered strictly in order; a string route fetches up to
+// PREFETCH pipelined requests at once). Everything else goes to the inner
+// backend.
 //
 //   fetchRoutes(inner, { "example.org": "https://cors.example/base" })
 //
@@ -43,6 +44,14 @@ const HOP_HEADERS = new Set(["host", "connection", "keep-alive", "transfer-encod
 const ROUTE_BASE = (198 << 24 | 51 << 16 | 100 << 8) >>> 0;
 const MAX_ROUTES = 254;
 const MAX_HEAD = 16 * 1024;
+/**
+ * Pipelined requests of a string route fetched at once, the one being
+ * answered included: the later ones wait for their fetch's answer while
+ * the earlier bodies stream, so their round trips overlap (apt pipelines
+ * a package list's downloads on one connection). Their bodies are read
+ * only in turn, so the fetch's own backpressure bounds what they hold.
+ */
+const PREFETCH = 4;
 const REASONS: Record<number, string> = {
 	200: "OK", 204: "No Content", 206: "Partial Content", 301: "Moved Permanently", 302: "Found", 304: "Not Modified",
 	400: "Bad Request", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 416: "Range Not Satisfiable",
@@ -62,6 +71,9 @@ interface Req {
 	close: boolean;
 	/** Answer this status without fetching (a bad request). */
 	status?: number;
+	/** Its fetch, once started (prefetch), and what aborts it. */
+	pending?: Promise<Response>;
+	ctl?: AbortController;
 }
 
 /** A refused connection: onClose with an error, asynchronously. */
@@ -127,12 +139,14 @@ export function fetchRoutes(inner: NetBackend | undefined, routes: Record<string
 		let guestEnded = false, closing = false, dead = false, running = false, scheduled = false;
 		let paused = false, wake: (() => void) | null = null;
 		let ctl: AbortController | null = null;
+		const prefetching = typeof route === "string";
 
 		const emit = (b: Uint8Array | string) => { if (!dead) ev.onData(typeof b === "string" ? enc.encode(b) : b); };
 		const kill = () => {
 			dead = true;
 			conns.delete(abortAll);
 			ctl?.abort();
+			for (const r of queue) r.ctl?.abort();
 			wake?.();
 		};
 		const finish = (err: Error | null) => {
@@ -161,6 +175,20 @@ export function fetchRoutes(inner: NetBackend | undefined, routes: Record<string
 			if (closing) text = "";
 		}
 
+		/** Its fetch, started now unless it has one (a bad request has none). */
+		function start(req: Req): void {
+			if (req.status || req.pending) return;
+			req.ctl = new AbortController();
+			req.pending = fetchFor(host, route, req, req.ctl.signal);
+			req.pending.catch(() => {}); // answer() reports it, in turn
+		}
+
+		/** The fetches of the requests after the one being answered, up to PREFETCH in all. */
+		function prefetch(): void {
+			if (!prefetching || dead) return;
+			for (let i = 0; i < Math.min(queue.length, PREFETCH - 1); i++) start(queue[i]!);
+		}
+
 		function schedule(): void {
 			if (scheduled || running) return;
 			scheduled = true;
@@ -171,7 +199,12 @@ export function fetchRoutes(inner: NetBackend | undefined, routes: Record<string
 			if (running || dead) return;
 			running = true;
 			try {
-				while (!dead && queue.length) await answer(queue.shift()!);
+				while (!dead && queue.length) {
+					const req = queue.shift()!;
+					start(req);
+					prefetch();
+					await answer(req);
+				}
 			} finally {
 				running = false;
 			}
@@ -187,10 +220,10 @@ export function fetchRoutes(inner: NetBackend | undefined, routes: Record<string
 
 		async function answer(req: Req): Promise<void> {
 			if (req.status) return simple(req, req.status);
-			const c = (ctl = new AbortController());
+			const c = (ctl = req.ctl!);
 			let res: Response;
 			try {
-				res = await fetchFor(host, route, req, c.signal);
+				res = await req.pending!;
 			} catch (e) {
 				if (dead) return;
 				const msg = (e as Error)?.message ?? String(e);
@@ -246,6 +279,7 @@ export function fetchRoutes(inner: NetBackend | undefined, routes: Record<string
 				if (dead || closing) return;
 				text += latin1.decode(u8);
 				parse();
+				if (running) prefetch();
 				schedule();
 			},
 			end() {
