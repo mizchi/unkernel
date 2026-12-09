@@ -231,7 +231,7 @@ A host without wasm SIMD is 2-13x slower than the integer paths would be;
 it could boot with `kw.isa=-sha512` or set `OPENSSL_armcap=0` (status.md).
 
 **Tenured ring** (`ten_default` 128K ops, measured beside a 320K-op
-nursery, which is 285K now; `KW_CPU_SIZE` 9 MiB). The 64K ring, which is FIFO, could not hold one
+nursery with `KW_CPU_SIZE` at 9 MiB). The 64K ring, which is FIFO, could not hold one
 run's compiled set of a Bun-based program, so every run compiled again;
 non-PIE binaries reuse what the ring keeps (Where the time goes, Compiled
 code across processes). Taking the 128K ring out of a 384K-op arena (a
@@ -243,7 +243,7 @@ first / later runs against a 64K ring and a 320K nursery (8 MiB):
 | Nursery (`KW_CPU_SIZE`) | `claude --help` | `npm --version` | `bun cpu.js 150` | mixed sequence | compiles per later claude run |
 | --- | --- | --- | --- | --- | --- |
 | 256K (8 MiB) | -1.8% / -14.9% | +2.1% / +3.3% | -1.4% / -4.7% | -2.2% | 448 to 97 |
-| 320K (9 MiB, the default) | -1.2% / -14.6% | +1.6% / -0.6% | -2.4% / -3.5% | -3.6% | 448 to 98 |
+| 320K (9 MiB, then the default) | -1.2% / -14.6% | +1.6% / -0.6% | -2.4% / -3.5% | -3.6% | 448 to 98 |
 | 384K (10 MiB) | -2.4% / -15.4% | -1.5% / -2.0% | -2.8% / -2.3% | -3.7% | 448 to 101 |
 | 512K (12 MiB) | -4.2% / -15.9% | -2.6% / -2.0% | -2.0% / -0.3% | -4.8% | 448 to 96 |
 
