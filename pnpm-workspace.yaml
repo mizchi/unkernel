@@ -2,3 +2,5 @@ packages:
   - web
 minimumReleaseAgeExclude:
   - wland
+patchedDependencies:
+  wland@0.1.0-261205-78e4556: patches/wland@0.1.0-261205-78e4556.patch

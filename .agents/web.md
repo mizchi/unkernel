@@ -1705,8 +1705,9 @@ answered at the kernel's next yield.
   { width, height, opaque: XR24 or XB24, flipY: y_invert })`: an
   ImageBitmap blitted in the renderer's WebGL2 context, no readback (a
   promise only while the renderer loads; a buffer at a plane offset gives
-  null, logged once), which wland draws into the window's canvas and
-  `release` closes. After a lost WebGL2 context `image()` gives null for
+  null, logged once). The window takes the bitmap where `bitmaprenderer`
+  is available, or draws it into its canvas; `release` closes it.
+  After a lost WebGL2 context `image()` gives null for
   the buffers of the GL clients that ran then (restart them); the relay's
   own context never submitted, so the new renderer makes it again, and GL
   clients started after the loss show (gl.md, Context loss). Without the source wland leaves linux-dmabuf out, also

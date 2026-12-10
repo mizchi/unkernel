@@ -1,0 +1,294 @@
+diff --git a/dist/client.d.mts b/dist/client.d.mts
+index d5604e354bbaaa2ed6898e6905baca7ae829c119..59c4c2e4c7922354326d7dabc61b9b1e2adfdcbc 100644
+--- a/dist/client.d.mts
++++ b/dist/client.d.mts
+@@ -35,7 +35,8 @@ export interface WlandOptions {
+ 	*  OffscreenCanvas, canvas, VideoFrame) holding its current content, row
+ 	*  0 at the top. The view draws it into the surface's canvas during the
+ 	*  commit's dispatch (2D: the damaged rects; WebGL: the whole image as the
+-	*  texture), then the engine calls release(image) and ACKs. Without
++	*  texture), or with `transfer` takes the ImageBitmap (a bitmap canvas),
++	*  then the engine calls release(image) and ACKs. Without
+ 	*  resolve, apps on `wlandr --dmabuf virtgpu` are offered no linux-dmabuf
+ 	*  and render in software (wl_shm); without resolveExternal, no app is
+ 	*  offered wland_external_buffer_manager_v1 (engine.externalBuffers()). */
+diff --git a/dist/engine.d.mts b/dist/engine.d.mts
+index e524b744cffd28b5ecfc5f3faa60d904453f2d35..794301cb8466a89b8c71a305bfa52b6cbbf3832c 100644
+--- a/dist/engine.d.mts
++++ b/dist/engine.d.mts
+@@ -329,6 +329,12 @@ export interface GpuSource<T = unknown> {
+ 	*  whose promise settled after the link closed or the engine was disposed
+ 	*  (its commit is never dispatched nor ACKed). */
+ 	release?(image: T): void;
++	/** Every image is an ImageBitmap made for its one commit, which the view
++	*  may take instead of drawing it (ImageBitmapRenderingContext
++	*  transferFromImageBitmap: shown without a copy). release() then gets
++	*  the taken bitmap, detached (closing it does nothing). Leave it off for
++	*  a source that hands out one image for several commits. */
++	transfer?: boolean;
+ }
+ export interface EngineStats {
+ 	bytesIn: number;
+@@ -766,6 +772,10 @@ export interface CommitEvent {
+ 	*  (keep showing the last content; the next commit's damage is then the
+ 	*  whole buffer). */
+ 	image?: unknown;
++	/** format 'gpu' with an image: the source lets the view take it
++	*  (GpuSource.transfer). The view handles a commit first, so a consumer
++	*  after it may find the image already taken (a detached ImageBitmap). */
++	transfer?: boolean;
+ }
+ export interface DestroyEvent {
+ 	type: "destroy";
+diff --git a/dist/engine.mjs b/dist/engine.mjs
+index d6747759b0bd17ad207605823dc57bbff11e2dab..2d99badf5c1e7c511b48631a2beb758e79dbc790 100644
+--- a/dist/engine.mjs
++++ b/dist/engine.mjs
+@@ -1122,7 +1122,11 @@ export async function createEngine(options) {
+ 	}
+ 	function gpuPresent(conn, surface, serial, ref, damage, image) {
+ 		const { width, height } = ref.external ?? ref.gpu;
+-		commit(conn, surface, width, height, "gpu", 0, damage, EMPTY, {
++		commit(conn, surface, width, height, "gpu", 0, damage, EMPTY, image !== null && gpu?.transfer === true ? {
++			...ref,
++			image,
++			transfer: true
++		} : {
+ 			...ref,
+ 			image
+ 		});
+diff --git a/dist/present.d.mts b/dist/present.d.mts
+index 4382dd7ce1384bb0a5e3c1a7c29db5b1ed6555a5..72af257ad785576cadb9d53f5bdd70ad3c3573e7 100644
+--- a/dist/present.d.mts
++++ b/dist/present.d.mts
+@@ -5,7 +5,7 @@ export interface Pixels {
+ 	height: number;
+ }
+ export interface Presenter {
+-	kind: "2d" | "webgl" | "webgl2";
++	kind: "2d" | "webgl" | "webgl2" | "bitmap";
+ 	present(commit: CommitEvent): void;
+ 	/** The canvas's current pixels (GL rows bottom-up); empty before any. */
+ 	readback(): Pixels;
+@@ -19,10 +19,23 @@ export declare function imageSize(image: CanvasImageSource): {
+ 	height: number;
+ };
+ /** A w×h rect of BGRA/BGRX rows (`stride` bytes apart, first pixel at
+-*  src[off]) → tight RGBA in dst. `opaque` (bgrx) forces alpha to 255. */
++*  src[off]) → tight RGBA in dst. `opaque` (bgrx) forces alpha to 255.
++*  Byte arrays whose rows and pixels sit at 4-byte boundaries (wl_shm's
++*  rows, the presenters' own buffers) go a pixel at a time as one 32-bit
++*  word, about 3 times faster (696×468: 1.32 → 0.41 ms in Node 24); any
++*  other source takes the byte loop. */
+ export declare function swizzleRect(src: ArrayLike<number>, off: number, stride: number, w: number, h: number, opaque: boolean, dst: {
+ 	[i: number]: number;
+ }): void;
++/** Whether the view may take a commit's image (GpuSource.transfer: an
++*  ImageBitmap for this commit alone) and show it on a bitmap presenter. */
++export declare function transferable(commit: CommitEvent): boolean;
++/** A canvas showing taken ImageBitmaps (ImageBitmapRenderingContext): only
++*  transferable commits; the view swaps the canvas for any other. The
++*  bitmap is the whole surface, so damage needs no handling; a commit
++*  without an image keeps what is shown. Its intrinsic size is the
++*  bitmap's, scaled to the CSS box like the other canvases' backing store. */
++export declare function makeBitmapPresenter(canvas: HTMLCanvasElement): Presenter | null;
+ export declare function make2DPresenter(canvas: HTMLCanvasElement): Presenter;
+ /** A GL presenter, or null if WebGL can't be set up on this canvas. */
+ export declare function makeGLPresenter(canvas: HTMLCanvasElement, log: Log, onLost: () => void): Presenter | null;
+diff --git a/dist/present.mjs b/dist/present.mjs
+index 6df2e0f4329a8072a9c30e97b8c1d0ec78056289..88533dacec32a1d0cd137dac4a9904c5f35bcc88 100644
+--- a/dist/present.mjs
++++ b/dist/present.mjs
+@@ -51,6 +51,7 @@ function eachRect(commit, fn) {
+ }
+ 
+ export function swizzleRect(src, off, stride, w, h, opaque, dst) {
++	if (w > 0 && h > 0 && swizzleWords(src, off, stride, w, h, opaque, dst)) return;
+ 	let d = 0;
+ 	for (let r = 0; r < h; r++) {
+ 		for (let s = off + r * stride, end = s + w * 4; s < end; s += 4, d += 4) {
+@@ -61,6 +62,64 @@ export function swizzleRect(src, off, stride, w, h, opaque, dst) {
+ 		}
+ 	}
+ }
++
++
++const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
++function isBytes(a) {
++	return a instanceof Uint8Array || a instanceof Uint8ClampedArray;
++}
++function swizzleWords(src, off, stride, w, h, opaque, dst) {
++	if (!LITTLE_ENDIAN || !isBytes(src) || !isBytes(dst)) return false;
++	const at = src.byteOffset + off, span = (h - 1) * stride + w * 4;
++	if ((at | stride | dst.byteOffset) & 3 || off < 0 || off + span > src.length || w * h * 4 > dst.length) return false;
++	const s = new Uint32Array(src.buffer, at, span >> 2);
++	const d = new Uint32Array(dst.buffer, dst.byteOffset, w * h);
++	const a = opaque ? -16777216 : 0, step = stride >> 2;
++	let o = 0;
++	for (let r = 0, i0 = 0; r < h; r++, i0 += step) {
++		for (let i = i0, end = i0 + w; i < end; i++) {
++			const v = s[i];
++			d[o++] = v & 0xff00ff00 | v >>> 16 & 255 | (v & 255) << 16 | a;
++		}
++	}
++	return true;
++}
++
++export function transferable(commit) {
++	return commit.format === "gpu" && commit.transfer === true && typeof ImageBitmap !== "undefined" && commit.image instanceof ImageBitmap;
++}
++
++export function makeBitmapPresenter(canvas) {
++	const ctx = canvas.getContext("bitmaprenderer");
++	if (!ctx) return null;
++	let width = 0, height = 0;
++	return {
++		kind: "bitmap",
++		present(commit) {
++			if (!transferable(commit)) return;
++			const image = commit.image;
++			width = image.width;
++			height = image.height;
++			ctx.transferFromImageBitmap(image);
++		},
++		readback() {
++			if (!width || !height || typeof OffscreenCanvas === "undefined") return EMPTY();
++			const c = new OffscreenCanvas(width, height).getContext("2d");
++			if (!c) return EMPTY();
++			c.drawImage(canvas, 0, 0, width, height);
++			return {
++				data: c.getImageData(0, 0, width, height).data,
++				width,
++				height
++			};
++		},
++		dispose() {
++			try {
++				ctx.transferFromImageBitmap(null);
++			} catch {}
++		}
++	};
++}
+ export function make2DPresenter(canvas) {
+ 	
+ 	
+diff --git a/dist/view.d.mts b/dist/view.d.mts
+index a2b6c514d69e477de1ee7d0cab9ccae1cca5bd8f..29bbcb71a00964ec0138654cc04059cd29da6c49 100644
+--- a/dist/view.d.mts
++++ b/dist/view.d.mts
+@@ -89,9 +89,11 @@ export interface SurfaceRef {
+ 	role: Role;
+ }
+ export interface View {
++	/** Presenters made: WebGL, 2D, and bitmap (GPU images taken, GpuSource.transfer). */
+ 	readonly stats: Readonly<{
+ 		webgl: number;
+ 		canvas2d: number;
++		bitmap: number;
+ 	}>;
+ 	/** Whether new toplevels get a WebGL presenter (false for 2D-only, and
+ 	*  from the first context loss on). Every other surface is 2D. */
+diff --git a/dist/view.mjs b/dist/view.mjs
+index ef4992bdf97111ead02d5f010512455cf723533b..ac4cf7d063c385c3e4a57e0160987ac30e5da238 100644
+--- a/dist/view.mjs
++++ b/dist/view.mjs
+@@ -47,7 +47,7 @@
+ 
+ 
+ import { ROLE_CURSOR, ROLE_DND_ICON, ROLE_NONE, ROLE_POPUP, ROLE_SUBSURFACE, ROLE_TOPLEVEL, stackOrder } from "./engine.mjs";
+-import { make2DPresenter, makeGLPresenter, probeWebGL } from "./present.mjs";
++import { make2DPresenter, makeBitmapPresenter, makeGLPresenter, probeWebGL, transferable } from "./present.mjs";
+ const keyOf = (conn, surface) => `c${conn}s${surface}`;
+ 
+ const CURSOR_MAX = 128;
+@@ -124,7 +124,8 @@ export function createView(options) {
+ 	document.addEventListener("pointerlockchange", lockChange);
+ 	const stats = {
+ 		webgl: 0,
+-		canvas2d: 0
++		canvas2d: 0,
++		bitmap: 0
+ 	};
+ 	let zTop = 100;
+ 	let placed = 0;
+@@ -215,6 +216,7 @@ export function createView(options) {
+ 				canvas: newCanvas(key),
+ 				presenter: null,
+ 				force2d: false,
++				bitmapUnavailable: false,
+ 				focusable: false,
+ 				region: null,
+ 				hit: null,
+@@ -511,13 +513,22 @@ export function createView(options) {
+ 		overlay.s.canvas.style.display = "none";
+ 		overlay = null;
+ 	}
+-	function presenterFor(s) {
++	function presenterFor(s, take) {
+ 		if (s.presenter) return s.presenter;
+ 		
+ 		
+ 		
++		
++		
+ 		let p = null;
+-		if (s.role === ROLE_TOPLEVEL && useGL && !s.force2d) {
++		if (take) {
++			p = makeBitmapPresenter(s.canvas);
++			if (p) {
++				stats.bitmap++;
++				log(`present: ${s.key} → ${p.kind}`);
++			} else s.bitmapUnavailable = true;
++		}
++		if (!p && s.role === ROLE_TOPLEVEL && useGL && !s.force2d) {
+ 			p = makeGLPresenter(s.canvas, log, () => downgrade(s));
+ 			if (p) {
+ 				stats.webgl++;
+@@ -537,6 +548,12 @@ export function createView(options) {
+ 	function downgrade(s) {
+ 		useGL = false;
+ 		log(`webgl context lost on ${s.key} — falling back to 2d`);
++		freshCanvas(s);
++		s.force2d = true;
++	}
++	
++	
++	function freshCanvas(s) {
+ 		try {
+ 			s.presenter?.dispose();
+ 		} catch {}
+@@ -546,7 +563,24 @@ export function createView(options) {
+ 		s.canvas = fresh;
+ 		byCanvas.set(fresh, s);
+ 		s.presenter = null;
+-		s.force2d = true;
++	}
++	
++	
++	
++	
++	
++	
++	function presentOn(s, ev) {
++		const take = !s.bitmapUnavailable && transferable(ev);
++		if (s.presenter && s.presenter.kind === "bitmap" !== take && (ev.format !== "gpu" || ev.image != null)) {
++			log(`present: ${s.key} → a new canvas (${take ? "a taken image" : "content to draw"})`);
++			freshCanvas(s);
++			if (ev.format === "gpu") ev = {
++				...ev,
++				damage: Int32Array.of(0, 0, ev.width, ev.height)
++			};
++		}
++		presenterFor(s, take).present(ev);
+ 	}
+ 	function handle(ev) {
+ 		switch (ev.type) {
+@@ -572,7 +606,7 @@ export function createView(options) {
+ 				if (w && (ev.role === ROLE_TOPLEVEL || ev.role === ROLE_SUBSURFACE || ev.role === ROLE_POPUP)) {
+ 					setStates(w, ev.maximized, ev.fullscreen, ev.minimized);
+ 				}
+-				presenterFor(s).present(ev);
++				presentOn(s, ev);
+ 				s.frames++;
+ 				s.lw = ev.logicalWidth;
+ 				s.lh = ev.logicalHeight;

@@ -162,6 +162,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  wland@0.1.0-261205-78e4556: 591320d1d8ee3868e4e8e5611bd714767481f510238fdb134991769cda8b4b6f
+
 importers:
 
   .:
@@ -222,7 +225,7 @@ importers:
         version: 8.3.8(@types/node@24.19.2)(jiti@2.7.0)
       wland:
         specifier: 0.1.0-261205-78e4556
-        version: 0.1.0-261205-78e4556
+        version: 0.1.0-261205-78e4556(patch_hash=591320d1d8ee3868e4e8e5611bd714767481f510238fdb134991769cda8b4b6f)
 
 packages:
 
@@ -1820,7 +1823,7 @@ snapshots:
       fsevents: 2.3.3
       jiti: 2.7.0
 
-  wland@0.1.0-261205-78e4556: {}
+  wland@0.1.0-261205-78e4556(patch_hash=591320d1d8ee3868e4e8e5611bd714767481f510238fdb134991769cda8b4b6f): {}
 
   yuku-ast@0.19.0:
     dependencies:
