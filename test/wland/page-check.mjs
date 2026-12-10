@@ -84,8 +84,8 @@
 //             then a new GL window by resource (the relay kept, no renderer
 //             error); gtk4-widget-factory with GTK's GL renderer; a relay without
 //             --dmabuf (wland says so, GL apps go to shm); with --pacing
-//             commits per second and per-commit cost at 250x250 and
-//             maximized; in worker mode Suspend refused while es2gears
+//             commits per second and per-commit cost at 250x250,
+//             maximized and across four mixed-size GPU windows; in worker mode Suspend refused while es2gears
 //             runs and done after, GL apps by resource after the resume;
 //             then ?wlgpu=0 (no gpu source: no linux-dmabuf, software
 //             rendering into shm windows; with --pacing the same rates) and
@@ -435,21 +435,26 @@ try {
 		folder.click();
 		return await until(() => document.querySelector('#launcher-folder [data-app="' + id + '"]'));
 	})`;
+	// These expressions run in the page. Read through a separate canvas so
+	// the surface can use any presenter and its context stays untouched.
+	const readCanvas = ((canvas) => {
+		if (!canvas?.width || !canvas.height) return null;
+		const ctx = new OffscreenCanvas(canvas.width, canvas.height).getContext("2d");
+		ctx.drawImage(canvas, 0, 0);
+		return ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+	}).toString();
 	/**
-	 * The pixels wland drew for the window titled `t` (its largest canvas, read
-	 * back from its 2D context; null on wland's WebGL presenter): its size,
-	 * the RGBA of a corner (6, 6), how many distinct colours, and the mean row
-	 * of the opaque pixels that are mostly blue and of those mostly red or
-	 * green (weston-simple-egl's triangle has its blue corner at the top:
-	 * upside down, the blue mean would be below the others').
+	 * Read the window's largest canvas to report its size, a corner's RGBA,
+	 * the number of distinct colours, and the mean row of opaque blue, red
+	 * and green pixels. In weston-simple-egl the blue corner is at the top.
 	 */
 	const windowPixels = async (t) => JSON.parse(await evaluate(`(() => {
 		const w = KW.wayland.windows().find((x) => x.title === ${JSON.stringify(t)});
 		const el = w && KW.wayland.container().querySelector('[data-wland-window="' + w.key + '"]');
 		const c = el && [...el.querySelectorAll("canvas")].sort((a, b) => b.width * b.height - a.width * a.height)[0];
-		const ctx = c?.getContext("2d");
-		if (!ctx) return "null";
-		const { width, height } = c, d = ctx.getImageData(0, 0, width, height).data;
+		const d = (${readCanvas})(c);
+		if (!d) return "null";
+		const { width, height } = c;
 		const colours = new Set();
 		let by = 0, bn = 0, ry = 0, rn = 0, opaque = 0;
 		for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
@@ -867,10 +872,9 @@ addEventListener("scroll",T);addEventListener("resize",T);addEventListener("keyd
 				const place = JSON.parse(await evaluate(`(() => {
 					const k = KW.wayland.popupKeys()[0], c = k && KW.wayland.container().querySelector('canvas[data-wland="' + k + '"]');
 					if (!c) return "null";
-					const r = c.getBoundingClientRect(), ctx = c.getContext("2d");
+					const r = c.getBoundingClientRect(), d = (${readCanvas})(c);
 					let o = null;
-					if (ctx) {
-						const d = ctx.getImageData(0, 0, c.width, c.height).data;
+					if (d) {
 						let x0 = 1e9, y0 = 1e9;
 						for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) if (d[(y * c.width + x) * 4 + 3] === 255) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); }
 						if (x0 < 1e9) o = [+(r.x + x0 * r.width / c.width).toFixed(1), +(r.y + y0 * r.height / c.height).toFixed(1)];
@@ -1099,13 +1103,14 @@ addEventListener("scroll",T);addEventListener("resize",T);addEventListener("keyd
 					const o = new OffscreenCanvas(ref.width, ref.height).getContext("2d");
 					o.drawImage(img, 0, 0);
 					img.close();
-					const x = o.getImageData(0, 0, ref.width, ref.height).data, y = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+					const x = o.getImageData(0, 0, ref.width, ref.height).data, y = (${readCanvas})(c);
+					if (!y) return "null";
 					let differ = 0;
 					for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) { differ++; i |= 3; }
 					return JSON.stringify({ resource: ref.resource, size: [ref.width, ref.height], canvas: [c.width, c.height], differ });
 				})()`));
 				await sh("pkill -CONT -f '^weston-simple-egl'");
-				if (stale.differ) await sleep(500);
+				if (stale?.differ !== 0) await sleep(500);
 			}
 			report("gpu: weston-simple-egl -o (XRGB) is opaque, and stopped, its window shows what its last committed resource holds (no stale frame)",
 				!!eglo && !!firstX && po?.corner[3] === 255 && stale?.differ === 0,
@@ -1224,22 +1229,37 @@ addEventListener("scroll",T);addEventListener("resize",T);addEventListener("keyd
 				await sh("/usr/lib/kw/bin/wland true");
 			}
 
-			// Frame rates of a continuously drawing GL client, at 250x250 and maximized, by resource.
-			const rates = async (path) => {
+			// The counters include all windows. Check the window count and report the
+			// image production and presentation costs separately.
+			const rates = async (path, byResource) => {
 				const out = [];
-				for (const [label, cmd] of [["250x250", "weston-simple-egl -o"], ["maximized", "weston-simple-egl -o -m"]]) {
-					await launch(cmd, `rate-${label}`);
-					if (!await waitWindow("simple-egl")) { out.push(`${label}: no window`); continue; }
+				const presenters = () => evaluate("JSON.stringify(KW.wayland.wland()?.view.stats ?? {})").then(JSON.parse);
+				const cases = [["250x250", ["-o"]], ["maximized", ["-o -m"]]];
+				if (byResource) cases.push(["four windows", ["-o -m", "-o", "-o", "-o"]]);
+				for (const [label, flags] of cases) {
+					const before = await presenters();
+					for (const [i, flag] of flags.entries()) await launch(`weston-simple-egl ${flag}`, `rate-${i}`);
+					const ready = await waitFor(`KW.wayland.windows().filter((w) => w.title === "simple-egl").length === ${flags.length} && 1`, 60000);
+					if (!ready) {
+						out.push(`${label}: missing windows`);
+						await cleanupApps();
+						continue;
+					}
 					await sleep(3000);
 					const x = await statsNow();
 					await sleep(6000);
 					const y = await statsNow();
-					const list = await windows(), w = byTitle(list, "simple-egl");
-					const others = list.filter((o) => o.title !== "simple-egl").map((o) => o.title);
-					const s = (y.t - x.t) / 1000, n = y.commits - x.commits, g = y.gpuCommits - x.gpuCommits, r = y.reads - x.reads;
-					out.push(`${label} (${w?.canvas}${others.length ? `; other windows open, counted too: ${JSON.stringify(others)}` : ""}): ${(n / s).toFixed(1)} commits/s, ` + (g
-						? `image() ${((y.gpuMs - x.gpuMs) / g).toFixed(2)} ms, to release ${((y.gpuDrawMs - x.gpuDrawMs) / g).toFixed(2)} ms per commit`
+					const list = await windows(), sizes = list.filter((w) => w.title === "simple-egl").map((w) => w.canvas?.join("x"));
+					const after = await presenters();
+					const kinds = Object.entries(after).map(([kind, count]) => [kind, count - (before[kind] ?? 0)])
+						.filter(([, count]) => count > 0).map(([kind, count]) => `${kind}:${count}`).join(", ");
+					const valid = list.length === flags.length && sizes.length === flags.length && sizes.every(Boolean);
+					const s = (y.t - x.t) / 1000, n = y.commits - x.commits, g = y.gpuImages - x.gpuImages, r = y.reads - x.reads;
+					const imageMs = y.gpuMs - x.gpuMs, presentMs = y.gpuDrawMs - x.gpuDrawMs - imageMs;
+					out.push(`${label} (${sizes.join(", ")}${kinds ? `; ${kinds}` : ""}): ${(n / s).toFixed(1)} commits/s, ` + (g
+						? `${g} GPU images, image() ${(imageMs / g).toFixed(2)} ms, present ${(presentMs / g).toFixed(2)} ms per image`
 						: `reads ${r ? ((y.readMs - x.readMs) / r).toFixed(2) : 0} ms, ${r ? ((y.bytes - x.bytes) / r / 1024).toFixed(0) : 0} KiB, ${y.inPlace - x.inPlace} of ${r} in place`));
+					if (!valid || n === 0 || (byResource ? g !== y.gpuCommits - x.gpuCommits || g === 0 : g !== 0 || r === 0)) out.push(`${label}: invalid sample`);
 					await cleanupApps();
 				}
 				say(`gpu pacing (${path}, ${cfg.cpus} CPU${cfg.cpus > 1 ? "s" : ""}, ${cfg.transport}): ${out.join("; ")}`);
@@ -1247,8 +1267,8 @@ addEventListener("scroll",T);addEventListener("resize",T);addEventListener("keyd
 			};
 			if (want("--pacing")) {
 				const raf = await evaluate("new Promise((r) => { let n = 0; const t = performance.now(); const f = () => { n++; if (performance.now() - t < 1000) requestAnimationFrame(f); else r(n); }; requestAnimationFrame(f); })");
-				const out = await rates("by resource");
-				report("gpu: frame rates by resource (reported)", out.every((l) => !/no window|other windows open/.test(l)), `${raf} rAF/s; ${out.join("; ")}`);
+				const out = await rates("by resource", true);
+				report("gpu: frame rates by resource (reported)", out.every((l) => !/missing windows|invalid sample/.test(l)), `${raf} rAF/s; ${out.join("; ")}`);
 			}
 
 			// The launcher's GL windows tile: es2gears_wayland by resource.
@@ -1318,8 +1338,8 @@ addEventListener("scroll",T);addEventListener("resize",T);addEventListener("keyd
 					`relay: ${relay.split("\n").pop()}; linux-dmabuf listed ${inf.trim()} times; ${b.reads - a.reads} shm reads, ${b.gpuCommits - a.gpuCommits} GPU commits; pixels ${JSON.stringify(p)}`);
 				await cleanupApps();
 				if (want("--pacing")) {
-					const out = await rates("software, ?wlgpu=0");
-					report("gpu: frame rates in software over shm (reported)", out.every((l) => !/no window|other windows open/.test(l)), out.join("; "));
+					const out = await rates("software, ?wlgpu=0", false);
+					report("gpu: frame rates in software over shm (reported)", out.every((l) => !/missing windows|invalid sample/.test(l)), out.join("; "));
 				}
 			}
 

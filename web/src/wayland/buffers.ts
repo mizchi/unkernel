@@ -19,8 +19,7 @@
 //   and names each GL client's buffer by its virtio-gpu resource; wland
 //   asks us for the resource's picture at each commit, which the renderer
 //   blits into an ImageBitmap (vm.gl.gpu.image(): no readback, the pixels
-//   never leave the WebGL2 context's GPU memory until the 2D canvas draws
-//   them). Without vm.gl.gpu (GL off, ?gpu=0, no WebGL2) or with ?wlgpu=0
+//   stay GPU-backed). Without vm.gl.gpu (GL off, ?gpu=0, no WebGL2) or with ?wlgpu=0
 //   wland offers no linux-dmabuf, and GL apps render in software (llvmpipe)
 //   into wl_shm buffers like any other app.
 // - Vulkan apps (gpuSource()'s resolveExternal): with guest Vulkan (vm.vk)
@@ -134,7 +133,7 @@ export function handleSource(vm: KernelHandle): HandleSource<ShmFile> {
 /**
  * GPU apps' buffers by resource (see the top): the resource's picture now,
  * as an ImageBitmap of the renderer's (a promise only while the renderer
- * loads), which wland draws during the commit and then closes. Row 0 at the
+ * loads), which wland presents during the commit and then closes. Row 0 at the
  * top (y_invert flips), alpha premultiplied as the client rendered it, X
  * formats opaque. A plane offset is not supported (Mesa's virgl gives 0):
  * null, so the window keeps its last content. Vulkan apps' external buffers
@@ -167,6 +166,7 @@ export function gpuSource(gpu: NonNullable<KernelHandle["gl"]>["gpu"] | undefine
 		return img;
 	});
 	return {
+		transfer: true,
 		...(resolveExternal ? { resolveExternal } : {}),
 		release(img) {
 			const s = started.get(img);
