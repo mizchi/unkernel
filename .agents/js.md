@@ -533,9 +533,10 @@ parts that are easy to get wrong.
 - Works on Node and in browsers, with disks, network, display, evdev,
   sound, the camera, vsock, shm, serial ports and USB. Owner side `js/core/worker-host.ts`
   (`WorkerKernel`), worker side `js/core/worker-serve.ts` (`serveKernel()`,
-  which calls `createKernelOn()`, so defaults, progress and errors match
-  inline mode), messages `js/core/worker-protocol.ts`; all universal, no
-  DOM. Bindings (`Platform.spawnWorker`): Node `js/node/worker.ts` and
+  which calls `bootWorkerKernel()` in `instance.ts` and shares the local
+  boot with inline mode). The owner entry in `create-kernel.ts` starts the
+  worker and renderer hosts. Messages are in `js/core/worker-protocol.ts`.
+  These modules stay platform-neutral. Bindings (`Platform.spawnWorker`): Node `js/node/worker.ts` and
   `worker-entry.ts`; browsers `js/web/worker.ts` (a module Web Worker) and
   `web-worker-entry.ts`, with `js/web/platform.ts` (shared by `js/web.ts`
   and `web/src/sdk.ts`). `autoMemoryMiB()` reads `navigator`, so it runs
