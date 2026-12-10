@@ -118,7 +118,11 @@
 //      goes idle and the new page fetches nothing of wland, and a plain
 //      `foot` typed in that terminal maps (the relay dials again)
 //
-//   node test/wland/page-check.mjs [--port N] [--cpus N] [--only worker|inline] [--apps] [--gtk] [--keys] [--pacing] [--all] [--gpu] [--chromium] [--firefox] [--suspend] [--fresh] [--built] [--output DIR] [--chrome BIN] [--timeout S] [--shots DIR] [--keep-open] [--verbose]
+//   node test/wland/page-check.mjs [--port N] [--cpus N] [--only worker|inline] [--apps] [--gtk] [--keys] [--pacing] [--all] [--gpu] [--render-bench FILE] [--chromium] [--firefox] [--suspend] [--fresh] [--built] [--output DIR] [--chrome BIN] [--timeout S] [--shots DIR] [--keep-open] [--verbose]
+//
+// --render-bench FILE runs only the EGL window sweep and SHM damage benchmark.
+// Build FILE with test/wland/build-damage-bench.sh (host Wayland development
+// headers, wayland-scanner, wayland-protocols and the project Zig toolchain).
 //
 // --fresh skips the prepared disk: the foot tile installs its packages with
 // apt over the page's network (the internet; minutes) before foot maps; use
@@ -134,6 +138,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inflateSync } from "node:zlib";
 import { findChrome, sleep, startServer } from "../../web/test/lib.mjs";
+import { renderBench } from "./render-bench.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../..");
@@ -153,7 +158,8 @@ const built = args.includes("--built") || !!output;
 const fresh = args.includes("--fresh");
 const chromeBin = opt("--chrome", process.env.CHROME || findChrome());
 const build = process.env.KW_BUILD ? resolve(process.env.KW_BUILD) : join(root, "vendor/build");
-const gpuTest = args.includes("--gpu");
+const fixture = opt("--render-bench", "");
+const gpuTest = args.includes("--gpu") || !!fixture;
 const chromiumTest = args.includes("--chromium");
 const diskGz = join(build, firefoxTest ? "wland/debian-wland-firefox.img.kwsparse.gz" : gpuTest ? "wland/debian-wland-gl.img.kwsparse.gz" : chromiumTest ? "wland/debian-wland-chromium.img.kwsparse.gz" : "wland/debian-wland.img.kwsparse.gz");
 /** The kw layer's wland (not on the PATH of KW.vm.exec()'s shells). */
@@ -167,6 +173,11 @@ const report = (name, ok, detail) => {
 	console.log(`${ok ? "PASS" : "FAIL"} ${name}  ${detail}`);
 	if (!ok) fails++;
 };
+
+if (args.includes("--render-bench") && (!fixture || !existsSync(fixture) || fresh || chromiumTest || firefoxTest || (only && !["inline", "worker"].includes(only)))) {
+	console.error("--render-bench needs an existing guest fixture and the prepared GL disk");
+	process.exit(2);
+}
 
 if (!fresh && !existsSync(diskGz)) {
 	say("making the prepared disk (test/wland/debian-disk.mjs)");
@@ -570,6 +581,10 @@ addEventListener("scroll",T);addEventListener("resize",T);addEventListener("keyd
 		wlandRequests = [];
 		const cfg = JSON.parse(await evaluate("JSON.stringify({ worker: KW.config.worker, cpus: KW.config.cpus, transport: KW.vm.transport ?? 'inline' })"));
 		say(`${mode}: ${JSON.stringify(cfg)}`);
+		if (fixture) {
+			await renderBench({ fixture, relay: WL, sleep, evaluate, waitFor, sh, launch, windows, report, cleanupApps });
+			continue;
+		}
 		const has = await sh("command -v foot; ls /usr/lib/kw/wlandr /usr/lib/kw/bin/wland");
 		if (chromiumTest) {
 			// As typed in a terminal (a login shell: the session from kw-wayland.sh), then with no Wayland
