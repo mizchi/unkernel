@@ -194,7 +194,10 @@ made 2x as slow (a spin after it) 2^18 was 4.8% and the adaptive
 threshold 2.1% faster than 2^17, at 4x 6.8% and 7.7% (adaptive 7.0%),
 while 2^16 was 12% slower and 2^19 (one boot) no better than 2^17. The
 Perl kernels (`work.pl 1`) compile about 1% of their time and moved only
-within their noise (about ±8%).
+within their noise (about ±8%). With the 32 MiB `KW_CPU_SIZE` (2026-12-11,
+a64/performance.md, Cache size and threshold) 2^18 beat 2^17 by 2.6% on
+Speedometer and tied on the work-bench rows (+0.5%); the slow host's 2^19
+is not measured with it.
 
 **Slots.** kwemu owns 1024 stub functions in the function table: no
 table growth and no allocator. A stub returns "handed back at op 0", so
